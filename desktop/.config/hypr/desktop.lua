@@ -56,5 +56,11 @@ hl.window_rule({
 	monitor = "DP-1",
 })
 
-
+-- 7. Disable Auto-HDR switching on fullscreen (DP-1 runs 8-bit SDR; Auto-HDR
+--    triggers the 10-bit WCG warning on Brave Vulkan/WebGPU and breaks warm/night colors)
+hl.config({
+	render = {
+		cm_auto_hdr = 0,
+	},
+})
 
