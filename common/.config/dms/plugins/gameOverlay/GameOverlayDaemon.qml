@@ -13,6 +13,134 @@ PluginComponent {
     property var popoutService: null
     readonly property var cc: PopoutService.controlCenterPopout
 
+    readonly property var ccTargetScreen: cc ? (cc.triggerScreen ?? cc.screen ?? CompositorService.getFocusedScreen()) : CompositorService.getFocusedScreen()
+    readonly property string ccScreenName: ccTargetScreen ? (ccTargetScreen.name ?? "") : ""
+    readonly property bool exclusiveActive: cc !== null && cc.shouldBeVisible && cc.customKeyboardFocus === WlrKeyboardFocus.Exclusive
+
+    property string _pendingFocusWindow: ""
+    property string _pendingFocusMonitor: ""
+
+    readonly property bool hasFullscreenOnTargetScreen: {
+        const targetScreen = root.ccTargetScreen;
+        const screenName = root.ccScreenName;
+
+        if (typeof Hyprland !== "undefined" && Hyprland.toplevels?.values) {
+            const monitor = (Hyprland.monitors?.values && screenName)
+                ? Hyprland.monitors.values.find(m => m.name === screenName)
+                : (Hyprland.focusedMonitor ?? null);
+            const activeWsId = monitor?.activeWorkspace?.id;
+            const targetMonId = monitor?.id ?? monitor?.lastIpcObject?.id ?? null;
+
+            for (const t of Hyprland.toplevels.values) {
+                const monName = t.monitor?.name ?? "";
+                if (screenName && monName) {
+                    if (monName !== screenName)
+                        continue;
+                } else if (targetMonId !== null && t.lastIpcObject?.monitor !== undefined && t.lastIpcObject.monitor !== targetMonId) {
+                    continue;
+                }
+                if (activeWsId !== undefined && activeWsId !== null) {
+                    const tWsId = t.workspace?.id ?? t.lastIpcObject?.workspace?.id;
+                    if (tWsId !== undefined && tWsId !== null && tWsId !== activeWsId)
+                        continue;
+                }
+                const fs = t.lastIpcObject?.fullscreen;
+                const fsc = t.lastIpcObject?.fullscreenClient;
+                if (fs === 2 || fs === 3 || fs === true || fsc === 2 || fsc === 3)
+                    return true;
+            }
+            return false;
+        }
+        if (typeof CompositorService !== "undefined" && CompositorService.fullscreenToplevelOnScreen)
+            return CompositorService.fullscreenToplevelOnScreen(targetScreen);
+        return false;
+    }
+
+    function _findWindowAtPoint(screenName, localX, localY) {
+        if (typeof Hyprland === "undefined" || !Hyprland.toplevels?.values)
+            return "";
+
+        const monitor = (Hyprland.monitors?.values ? Hyprland.monitors.values.find(m => m.name === screenName) : null) ?? null;
+        const monX = monitor?.x ?? monitor?.lastIpcObject?.x ?? 0;
+        const monY = monitor?.y ?? monitor?.lastIpcObject?.y ?? 0;
+        const gx = monX + localX;
+        const gy = monY + localY;
+
+        const specialWsId = monitor?.lastIpcObject?.specialWorkspace?.id;
+        const activeWsId = (specialWsId && specialWsId !== 0)
+            ? specialWsId
+            : (monitor?.activeWorkspace?.id ?? monitor?.lastIpcObject?.activeWorkspace?.id ?? null);
+
+        let bestAddr = "";
+        let bestRank = -1;
+        let bestFocusHistory = 1e9;
+
+        for (const t of Hyprland.toplevels.values) {
+            const ipc = t.lastIpcObject;
+            if (!ipc || ipc.mapped === false || ipc.hidden === true)
+                continue;
+
+            const isPinned = ipc.pinned === true;
+            if (isPinned) {
+                const monName = t.monitor?.name ?? "";
+                if (monName && monName !== screenName)
+                    continue;
+            } else if (activeWsId !== null) {
+                const tWsId = t.workspace?.id ?? ipc.workspace?.id;
+                if (tWsId !== activeWsId)
+                    continue;
+            }
+
+            const at = ipc.at;
+            const size = ipc.size;
+            if (!at || !size || at.length < 2 || size.length < 2)
+                continue;
+            if (gx < at[0] || gx > at[0] + size[0] || gy < at[1] || gy > at[1] + size[1])
+                continue;
+
+            const rank = isPinned ? 2 : (ipc.floating ? 1 : 0);
+            const focusHistory = ipc.focusHistoryID ?? 1e8;
+            if (rank > bestRank || (rank === bestRank && focusHistory < bestFocusHistory)) {
+                bestRank = rank;
+                bestFocusHistory = focusHistory;
+                bestAddr = ipc.address || t.address || "";
+            }
+        }
+        return bestAddr;
+    }
+
+    function dismissAndFocusScreen(screenName, localX, localY) {
+        _pendingFocusWindow = _findWindowAtPoint(screenName, localX, localY);
+        _pendingFocusMonitor = screenName;
+        if (cc && cc.shouldBeVisible)
+            cc.close();
+        _focusTransferTimer.restart();
+    }
+
+    Timer {
+        id: _focusTransferTimer
+        interval: 40
+        repeat: false
+        onTriggered: {
+            const winAddr = root._pendingFocusWindow;
+            const monName = root._pendingFocusMonitor;
+            root._pendingFocusWindow = "";
+            root._pendingFocusMonitor = "";
+
+            if (winAddr) {
+                if (typeof HyprlandService !== "undefined" && HyprlandService.luaConfigActive)
+                    HyprlandService.focusWindow(winAddr);
+                else if (typeof Hyprland !== "undefined")
+                    Hyprland.dispatch("focuswindow address:" + (winAddr.startsWith("0x") ? winAddr : "0x" + winAddr));
+            } else if (monName) {
+                if (typeof HyprlandService !== "undefined" && HyprlandService.luaConfigActive)
+                    HyprlandService.focusMonitor(monName);
+                else if (typeof Hyprland !== "undefined")
+                    Hyprland.dispatch("focusmonitor " + monName);
+            }
+        }
+    }
+
     onCcChanged: hookControlCenter()
 
     function hookControlCenter() {
@@ -28,28 +156,7 @@ PluginComponent {
                 return WlrKeyboardFocus.None;
             if (!cc.shouldBeVisible)
                 return null;
-
-            const targetScreen = cc.triggerScreen ?? cc.screen ?? CompositorService.getFocusedScreen();
-            const screenName = targetScreen ? (targetScreen.name ?? "") : "";
-
-            let hasFullscreen = false;
-            if (typeof Hyprland !== "undefined" && Hyprland.toplevels?.values) {
-                for (const t of Hyprland.toplevels.values) {
-                    const monName = t.monitor?.name ?? t.lastIpcObject?.monitor ?? "";
-                    if (screenName && monName && monName !== screenName)
-                        continue;
-                    const fs = t.lastIpcObject?.fullscreen;
-                    const fsc = t.lastIpcObject?.fullscreenClient;
-                    if (fs === 2 || fs === 3 || fs === true || fsc === 2 || fsc === 3) {
-                        hasFullscreen = true;
-                        break;
-                    }
-                }
-            } else if (typeof CompositorService !== "undefined" && CompositorService.fullscreenToplevelOnScreen) {
-                hasFullscreen = CompositorService.fullscreenToplevelOnScreen(targetScreen);
-            }
-
-            return hasFullscreen ? WlrKeyboardFocus.Exclusive : null;
+            return root.hasFullscreenOnTargetScreen ? WlrKeyboardFocus.Exclusive : null;
         });
     }
 
@@ -60,6 +167,23 @@ PluginComponent {
         }
     }
 
+    // Hyprland renders real fullscreen (fs=2) windows above the Top layer, so
+    // Control Center and its backdrop must move to the Overlay layer while a
+    // fullscreen window is active on the target screen.
+    Binding {
+        target: cc ? cc.contentWindow : null
+        property: "WlrLayershell.layer"
+        value: WlrLayer.Overlay
+        when: cc !== null && !cc.anyModalOpen && root.hasFullscreenOnTargetScreen
+    }
+
+    Binding {
+        target: cc ? cc.backgroundWindow : null
+        property: "WlrLayershell.layer"
+        value: WlrLayer.Overlay
+        when: cc !== null && cc.backgroundWindow !== cc.contentWindow && !cc.anyModalOpen && root.hasFullscreenOnTargetScreen
+    }
+
     // Hyprland routes all pointer motion to Exclusive surfaces. When the popout
     // is in Exclusive mode over a fullscreen game, its backgroundWindow must also
     // request Exclusive or clicks outside the panel will be dropped instead of dismissing.
@@ -68,6 +192,56 @@ PluginComponent {
         property: "WlrLayershell.keyboardFocus"
         value: (cc && cc.customKeyboardFocus === WlrKeyboardFocus.Exclusive) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         when: cc !== null && cc.shouldBeVisible
+    }
+
+    // While Control Center holds Exclusive keyboard over a fullscreen game,
+    // Hyprland blocks pointer clicks from reaching windows on other monitors.
+    // Catch clicks on every other output, dismiss Control Center, and focus the
+    // clicked window (or monitor) so one click transfers keyboard focus cleanly.
+    Variants {
+        model: Quickshell.screens
+
+        PanelWindow {
+            id: otherScreenCatcher
+            required property var modelData
+
+            readonly property string catcherScreenName: modelData?.name ?? ""
+            readonly property bool activeOnOtherScreen: root.exclusiveActive && catcherScreenName !== "" && catcherScreenName !== root.ccScreenName
+
+            screen: modelData
+            visible: activeOnOtherScreen
+            color: "transparent"
+            updatesEnabled: false
+            exclusionMode: ExclusionMode.Ignore
+
+            WlrLayershell.namespace: "dms:game-overlay:clickcatcher"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.exclusiveZone: -1
+            WlrLayershell.keyboardFocus: activeOnOtherScreen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+            anchors {
+                top: true
+                bottom: true
+                left: true
+                right: true
+            }
+
+            Item {
+                anchors.fill: parent
+                focus: otherScreenCatcher.visible
+                Keys.onEscapePressed: root.cc?.close()
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: otherScreenCatcher.visible
+                hoverEnabled: false
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                onPressed: mouse => {
+                    root.dismissAndFocusScreen(otherScreenCatcher.catcherScreenName, mouse.x, mouse.y);
+                }
+            }
+        }
     }
 
     Component.onCompleted: {
