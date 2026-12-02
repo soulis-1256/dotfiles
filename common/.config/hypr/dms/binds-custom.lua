@@ -109,12 +109,9 @@ hl.define_submap("fortnite", function()
 	hl.bind("SUPER + grave", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 	hl.bind("SUPER + asciitilde", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 
-	-- Allow Alt+F4 to close Fortnite gracefully (Right Alt sends ALT; Left Alt
-	-- is remapped to Control_R by fortnite:lalt_rctrl so it arrives as CTRL+F4).
-	hl.bind("ALT + F4", hl.dsp.window.close(), { description = "Close Fortnite" })
-	hl.bind("CTRL + F4", function()
-		if hl.is_key_down("Control_R") then
-			hl.dispatch(hl.dsp.window.close())
-		end
-	end, { description = "Close Fortnite (Left Alt + F4)" })
+	-- Allow Alt+F4 to close Fortnite (Fortnite's borderless fullscreen Wine
+	-- window ignores soft WM_DELETE_WINDOW, so use Hyprland's built-in kill;
+	-- Left Alt is remapped to Control_R by fortnite:lalt_rctrl -> CTRL+F4).
+	hl.bind("ALT + F4", hl.dsp.window.kill(), { description = "Close Fortnite" })
+	hl.bind("CTRL + F4", hl.dsp.window.kill(), { description = "Close Fortnite (Left Alt + F4)" })
 end)
