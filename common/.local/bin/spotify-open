@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Open or launch Spotify in the Hyprland special:spotify scratchpad.
+# Used by ~/.local/share/applications/spotify-launcher.desktop so clicking
+# Spotify in the App Launcher (or opening a spotify: URI) reveals the
+# scratchpad instead of launching silently into a hidden workspace.
+
+set -euo pipefail
+
+launch_spotify() {
+    if command -v spotify-launcher >/dev/null 2>&1; then
+        exec spotify-launcher "$@"
+    fi
+    exec spotify "$@"
+}
+
+if command -v hyprctl >/dev/null 2>&1; then
+    if [[ $# -eq 0 ]]; then
+        if hyprctl eval 'if _G.open_spotify then _G.open_spotify() end' >/dev/null 2>&1; then
+            exit 0
+        fi
+    else
+        # URI argument (e.g. spotify:track:...): open scratchpad if Spotify is already
+        # running, or arm the launch reveal deadline, then hand the URI to Spotify.
+        hyprctl eval 'if _G.arm_spotify_open then _G.arm_spotify_open() end' >/dev/null 2>&1 || true
+        if hyprctl clients -j 2>/dev/null | jq -e 'any(.[]; ((.class // .initialClass // "") | ascii_downcase) == "spotify")' >/dev/null 2>&1; then
+            hyprctl eval 'if _G.open_spotify then _G.open_spotify() end' >/dev/null 2>&1 || true
+        fi
+        launch_spotify "$@"
+    fi
+fi
+
+launch_spotify "$@"

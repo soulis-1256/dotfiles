@@ -236,9 +236,24 @@ end
 
 local spotify_open_deadline = 0
 
+local function launch_or_raise_spotify()
+	spotify_open_deadline = os.time() + 15
+	hl.exec_cmd("sh -c 'if busctl --user call org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2 Raise >/dev/null 2>&1; then exit 0; fi; command -v spotify-launcher >/dev/null && exec spotify-launcher || exec spotify'")
+end
+
+local function open_spotify()
+	local sp = find_spotify()
+	if sp then
+		open_spotify_scratchpad(sp)
+		return
+	end
+	launch_or_raise_spotify()
+end
+
 local function toggle_spotify()
 	local open_mon = special_workspace_monitor("special:spotify")
-	if open_mon then
+	local sp = find_spotify()
+	if open_mon and sp then
 		if not open_mon.focused then
 			pcall(function()
 				hl.dispatch(hl.dsp.focus({ monitor = open_mon.name }))
@@ -248,14 +263,19 @@ local function toggle_spotify()
 		return
 	end
 
-	local sp = find_spotify()
 	if sp then
 		open_spotify_scratchpad(sp)
 		return
 	end
 
+	launch_or_raise_spotify()
+end
+
+-- Exposed for external callers via `hyprctl eval` (DMS tray click, spotify-open .desktop wrapper)
+_G.toggle_spotify = toggle_spotify
+_G.open_spotify = open_spotify
+_G.arm_spotify_open = function()
 	spotify_open_deadline = os.time() + 15
-	hl.exec_cmd("sh -c 'command -v spotify-launcher >/dev/null && exec spotify-launcher || exec spotify'")
 end
 
 local function maybe_open_new_spotify(w)
