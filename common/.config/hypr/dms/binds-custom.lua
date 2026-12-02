@@ -104,4 +104,17 @@ hl.define_submap("fortnite", function()
 	hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
 
 	hl.bind("Print", hl.dsp.exec_cmd("dms screenshot --no-confirm -d /tmp"), { description = "dms screenshot" })
+
+	local game_overlay = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/dms-game-overlay"
+	hl.bind("SUPER + grave", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
+	hl.bind("SUPER + asciitilde", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
+
+	-- Allow Alt+F4 to close Fortnite gracefully (Right Alt sends ALT; Left Alt
+	-- is remapped to Control_R by fortnite:lalt_rctrl so it arrives as CTRL+F4).
+	hl.bind("ALT + F4", hl.dsp.window.close(), { description = "Close Fortnite" })
+	hl.bind("CTRL + F4", function()
+		if hl.is_key_down("Control_R") then
+			hl.dispatch(hl.dsp.window.close())
+		end
+	end, { description = "Close Fortnite (Left Alt + F4)" })
 end)
