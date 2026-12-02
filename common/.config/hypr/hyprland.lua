@@ -347,7 +347,32 @@ end, { locked = true, description = "Wake laptop screen on lid open" })
 -- Fortnite: remap Left Alt -> Right Ctrl via XKB only while focused so
 -- synced Windows keybinds work and Left Alt+Tab cannot pull focus away.
 -- Uses ~/.config/xkb/{rules/evdev,symbols/fortnite} (zero uinput / EAC-safe).
+-- Defer keymap reloads while any modifier is held: changing input.kb_options
+-- rebuilds xkb_state and drops held modifiers (e.g. holding Super while
+-- hopping across workspaces 9 -> 1 -> 2).
 local fortnite_keymap_active = false
+local fortnite_keymap_pending = false
+local fortnite_keymap_timer = false
+
+local FORTNITE_MOD_KEYS = {
+	"Super_L",
+	"Super_R",
+	"Alt_L",
+	"Alt_R",
+	"Control_L",
+	"Control_R",
+	"Shift_L",
+	"Shift_R",
+}
+
+local function any_modifier_down()
+	for _, sym in ipairs(FORTNITE_MOD_KEYS) do
+		if hl.is_key_down(sym) then
+			return true
+		end
+	end
+	return false
+end
 
 local function is_fortnite(w)
 	if not w then
@@ -361,8 +386,14 @@ end
 local function sync_fortnite_keymap(w)
 	local want = is_fortnite(w)
 	if want == fortnite_keymap_active then
+		fortnite_keymap_pending = false
 		return
 	end
+	if any_modifier_down() then
+		fortnite_keymap_pending = true
+		return
+	end
+	fortnite_keymap_pending = false
 	fortnite_keymap_active = want
 	hl.config({
 		input = {
@@ -372,11 +403,26 @@ local function sync_fortnite_keymap(w)
 end
 
 hl.on("window.active", sync_fortnite_keymap)
+hl.on("workspace.active", function()
+	sync_fortnite_keymap(hl.get_active_window())
+end)
 hl.on("window.title", function(w)
 	local active = hl.get_active_window()
 	if active and w and active.address == w.address then
 		sync_fortnite_keymap(active)
 	end
+end)
+hl.on("input.keyboard.key", function()
+	if not fortnite_keymap_pending or fortnite_keymap_timer then
+		return
+	end
+	fortnite_keymap_timer = true
+	hl.timer(function()
+		fortnite_keymap_timer = false
+		if fortnite_keymap_pending then
+			sync_fortnite_keymap(hl.get_active_window())
+		end
+	end, { timeout = 1, type = "oneshot" })
 end)
 sync_fortnite_keymap(hl.get_active_window())
 
