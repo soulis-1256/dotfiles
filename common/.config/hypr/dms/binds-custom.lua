@@ -83,7 +83,15 @@ hl.define_submap("fortnite", function()
 	for i = 1, 9 do
 		hl.bind("SUPER + " .. i, hl.dsp.focus({ workspace = tostring(i) }))
 	end
-	hl.bind("SUPER + 0", hl.dsp.focus({ workspace = "10" }), { description = "Workspace 10" })
+	hl.bind("SUPER + 0", function()
+		local w = hl.get_active_window()
+		if w then
+			pcall(function()
+				hl.dispatch(hl.dsp.window.tag({ tag = "-fn_lock", window = w }))
+			end)
+		end
+		hl.dispatch(hl.dsp.focus({ workspace = "10" }))
+	end, { description = "Unlock Fortnite and focus Workspace 10" })
 
 	hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("dms ipc call audio increment 3"), { locked = true, repeating = true })
 	hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("dms ipc call audio decrement 3"), { locked = true, repeating = true })
@@ -109,9 +117,7 @@ hl.define_submap("fortnite", function()
 	hl.bind("SUPER + grave", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 	hl.bind("SUPER + asciitilde", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 
-	-- Allow Alt+F4 to close Fortnite (Fortnite's borderless fullscreen Wine
-	-- window ignores soft WM_DELETE_WINDOW, so use Hyprland's built-in kill;
-	-- Left Alt is remapped to Control_R by fortnite:lalt_rctrl -> CTRL+F4).
+	-- Allow Alt+F4 to close Fortnite (Fortnite's fullscreen Wine window ignores
+	-- soft WM_DELETE_WINDOW, so use Hyprland's built-in kill).
 	hl.bind("ALT + F4", hl.dsp.window.kill(), { description = "Close Fortnite" })
-	hl.bind("CTRL + F4", hl.dsp.window.kill(), { description = "Close Fortnite (Left Alt + F4)" })
 end)

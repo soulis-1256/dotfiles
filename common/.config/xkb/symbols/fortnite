@@ -1,8 +1,0 @@
-// Remap Left Alt to Right Ctrl (used while Fortnite is focused).
-// Clears Mod1 from <LALT> so Left Alt+Tab cannot trigger the window switcher.
-partial modifier_keys
-xkb_symbols "lalt_rctrl" {
-    replace key <LALT> { [ Control_R ] };
-    modifier_map None    { <LALT> };
-    modifier_map Control { <LCTL>, <LALT>, <RCTL> };
-};

@@ -345,35 +345,11 @@ hl.bind("switch:off:Lid Switch", function()
 end, { locked = true, description = "Wake laptop screen on lid open" })
 
 -- Fortnite focus hook:
--- 1. Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua)
---    immediately on focus so accidental Super/Ctrl+Shift/Alt combos cannot disrupt play.
--- 2. Remap Left Alt -> Right Ctrl via XKB (~/.config/xkb/{rules/evdev,symbols/fortnite},
---    zero uinput / EAC-safe), deferred while any modifier is held so rebuilding
---    xkb_state does not drop held modifiers (e.g. holding Super across workspaces).
-local fortnite_keymap_active = false
-local fortnite_keymap_pending = false
-local fortnite_keymap_timer = false
-
-local FORTNITE_MOD_KEYS = {
-	"Super_L",
-	"Super_R",
-	"Alt_L",
-	"Alt_R",
-	"Control_L",
-	"Control_R",
-	"Shift_L",
-	"Shift_R",
-}
-
-local function any_modifier_down()
-	for _, sym in ipairs(FORTNITE_MOD_KEYS) do
-		if hl.is_key_down(sym) then
-			return true
-		end
-	end
-	return false
-end
-
+-- Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua)
+-- and tag Fortnite with +fn_lock (stay_focused) while focused; Super+0 removes
+-- -fn_lock to focus Discord on DP-2 without leaving workspace 9.
+-- Upstream Hyprland pointer-confinement edge-slip workaround (remove fn_lock
+-- once fixed): https://github.com/hyprwm/Hyprland/discussions/16614
 local function is_fortnite(w)
 	if not w then
 		return false
@@ -394,21 +370,11 @@ local function sync_fortnite_state(w)
 		hl.dispatch(hl.dsp.submap("reset"))
 	end
 
-	if want == fortnite_keymap_active then
-		fortnite_keymap_pending = false
-		return
+	if want and w then
+		pcall(function()
+			hl.dispatch(hl.dsp.window.tag({ tag = "+fn_lock", window = w }))
+		end)
 	end
-	if any_modifier_down() then
-		fortnite_keymap_pending = true
-		return
-	end
-	fortnite_keymap_pending = false
-	fortnite_keymap_active = want
-	hl.config({
-		input = {
-			kb_options = want and "fortnite:lalt_rctrl" or "",
-		},
-	})
 end
 
 hl.on("window.active", sync_fortnite_state)
@@ -427,18 +393,6 @@ hl.on("window.title", function(w)
 	if active and w and active.address == w.address then
 		sync_fortnite_state(active)
 	end
-end)
-hl.on("input.keyboard.key", function()
-	if not fortnite_keymap_pending or fortnite_keymap_timer then
-		return
-	end
-	fortnite_keymap_timer = true
-	hl.timer(function()
-		fortnite_keymap_timer = false
-		if fortnite_keymap_pending then
-			sync_fortnite_state(hl.get_active_window())
-		end
-	end, { timeout = 1, type = "oneshot" })
 end)
 sync_fortnite_state(hl.get_active_window())
 
