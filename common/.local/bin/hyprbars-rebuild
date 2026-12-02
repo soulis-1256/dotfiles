@@ -21,20 +21,26 @@ STAMP="$DEST/.hyprbars-version"
 
 log() { printf '[hyprbars-rebuild] %s\n' "$*" >&2; }
 
-# Don't touch a working .so before 0.57 headers exist: the ported source only
-# builds against the 0.57 API.
-if ! grep -qs 'CRenderContext' /usr/include/hyprland/src/render/pass/PassElement.hpp; then
-    log "installed headers are pre-0.57, nothing to do"
+# Don't touch a working .so before 0.57 headers exist (or mid-pacman extraction):
+# the ported source only builds against the 0.57 API.
+VERSION_H="/usr/include/hyprland/src/version.h"
+if [[ ! -f "$VERSION_H" ]] || ! grep -qs 'CRenderContext' /usr/include/hyprland/src/render/pass/PassElement.hpp; then
+    log "installed headers are incomplete or pre-0.57, nothing to do"
     exit 0
 fi
 
+# Include version.h hash so pkgrel rebuilds against bumped hyprgraphics /
+# hyprutils / hyprcursor / hyprlang / aquamarine ABIs also trigger a rebuild
+# (Hyprland's __hyprland_api_get_hash() checks all of them).
 VERSION="$(pkg-config --modversion hyprland 2>/dev/null || echo unknown)"
-if [[ -f "$SO" && -f "$STAMP" && "$(cat "$STAMP")" == "$VERSION" ]]; then
-    log "hyprbars.so already built for Hyprland $VERSION"
+ABI_HASH="$(sha256sum "$VERSION_H" 2>/dev/null | cut -c1-12 || true)"
+STAMP_ID="${VERSION}${ABI_HASH:+-$ABI_HASH}"
+if [[ -f "$SO" && -f "$STAMP" && "$(cat "$STAMP")" == "$STAMP_ID" ]]; then
+    log "hyprbars.so already built for Hyprland $STAMP_ID"
     exit 0
 fi
 
-log "building hyprbars for Hyprland $VERSION"
+log "building hyprbars for Hyprland $STAMP_ID"
 mkdir -p "$DEST"
 backup=""
 if [[ -f "$SO" ]]; then
@@ -49,8 +55,8 @@ fi
 
 install -m 755 "$SRC/hyprbars.so" "$SO.tmp"
 mv -f "$SO.tmp" "$SO"
-printf '%s\n' "$VERSION" > "$STAMP"
-log "installed $SO for Hyprland $VERSION"
+printf '%s\n' "$STAMP_ID" > "$STAMP"
+log "installed $SO for Hyprland $STAMP_ID"
 
 # Never unload the plugin from a live session: PLUGIN_EXIT leaves every existing
 # bar decoration with function pointers into the .so that is about to be
