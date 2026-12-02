@@ -44,7 +44,7 @@ hl.window_rule({
 	monitor = "DP-1",
 })
 hl.window_rule({
-	match = { class = "^(steam_proton)$", title = "^(Fortnite.*)$" },
+	match = { class = "^(steam_proton|fortniteclient-win64-shipping\\.exe)$", title = "^(Fortnite.*)$" },
 	monitor = "DP-1",
 })
 

@@ -380,7 +380,8 @@ local function is_fortnite(w)
 	end
 	local cls = (w.class or w.initial_class or ""):lower()
 	local title = (w.title or w.initial_title or ""):lower()
-	return cls == "steam_proton" and title:match("^fortnite") ~= nil
+	return (cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe")
+		and title:match("^fortnite") ~= nil
 end
 
 local function sync_fortnite_state(w)

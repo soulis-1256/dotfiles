@@ -54,9 +54,9 @@ hl.window_rule({
 	suppress_event = "fullscreenoutput",
 })
 
--- Fortnite (Epic Games Launcher / Proton) on workspace 9
+-- Fortnite (Epic Games Launcher / Proton — XWayland or native WineWayland) on workspace 9
 hl.window_rule({
-	match = { class = "^(steam_proton)$", title = "^(Fortnite.*)$" },
+	match = { class = "^(steam_proton|fortniteclient-win64-shipping\\.exe)$", title = "^(Fortnite.*)$" },
 	workspace = "9",
 	suppress_event = "fullscreenoutput",
 })
