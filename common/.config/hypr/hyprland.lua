@@ -374,12 +374,30 @@ local function sync_fortnite_state(w)
 		pcall(function()
 			hl.dispatch(hl.dsp.window.tag({ tag = "+fn_lock", window = w }))
 		end)
+		-- If Fortnite regains focus while the Spotify scratchpad is still open
+		-- on Fortnite's monitor (e.g. clicking back into the game), tuck it away.
+		local m = w.monitor
+		local sw = m and m.active_special_workspace
+		if sw and sw.name == "special:spotify" then
+			pcall(function()
+				hl.dispatch(hl.dsp.workspace.toggle_special("spotify"))
+			end)
+		end
 	end
 end
 
 hl.on("window.active", sync_fortnite_state)
 hl.on("workspace.active", function()
 	sync_fortnite_state(hl.get_active_window())
+end)
+hl.on("layer.closed", function(layer)
+	local ns = layer and layer.namespace or ""
+	if ns:sub(1, 4) == "dms:" then
+		local active = hl.get_active_window()
+		if is_fortnite(active) then
+			sync_fortnite_state(active)
+		end
+	end
 end)
 hl.on("window.close", function(w)
 	if is_fortnite(w) then

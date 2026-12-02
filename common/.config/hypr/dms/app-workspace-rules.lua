@@ -32,11 +32,14 @@ hl.window_rule({
 	no_initial_focus = true,
 })
 
--- Spotify on 6
+-- Spotify as floating centered scratchpad (toggled with Super+S in binds-custom.lua)
 hl.window_rule({
 	match = { class = "^([sS]potify)$" },
-	workspace = "6 silent",
+	workspace = "special:spotify silent",
 	no_initial_focus = true,
+	float = true,
+	size = "(monitor_w*0.72) (monitor_h*0.76)",
+	center = true,
 })
 
 hl.window_rule({

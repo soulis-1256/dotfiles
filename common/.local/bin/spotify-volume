@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Adjust Spotify volume exclusively (never touches browser/game streams).
+# Usage: spotify-volume [+5|-5|5+|-3]
+set -euo pipefail
+export LC_ALL=C
+
+arg="${1:-+5}"
+case "$arg" in
+  +*) sign="+"; pct="${arg#+}" ;;
+  -*) sign="-"; pct="${arg#-}" ;;
+  *+) sign="+"; pct="${arg%+}" ;;
+  *-) sign="-"; pct="${arg%-}" ;;
+  *)  sign="+"; pct="$arg" ;;
+esac
+
+if ! [[ "$pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "Usage: spotify-volume [+|-]<percent>" >&2
+  exit 2
+fi
+
+# Serialize rapid mouse-wheel notches so read-modify-write never drops steps.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/spotify-volume.lock"
+flock -w 1 9 || exit 0
+
+# Prefer Spotify's MPRIS Volume property (works even while paused and stays
+# synced with Spotify's in-app volume slider and PipeWire stream).
+bus="org.mpris.MediaPlayer2.spotify"
+obj="/org/mpris/MediaPlayer2"
+iface="org.mpris.MediaPlayer2.Player"
+
+if cur_raw=$(busctl --user get-property "$bus" "$obj" "$iface" Volume 2>/dev/null); then
+  cur=$(awk '{print $2}' <<<"$cur_raw")
+  if [[ "$cur" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    next=$(awk -v c="$cur" -v s="$sign" -v p="$pct" 'BEGIN {
+      v = (s == "+") ? c + (p / 100.0) : c - (p / 100.0);
+      if (v < 0.0) v = 0.0;
+      if (v > 1.0) v = 1.0;
+      printf "%.4f\n", v;
+    }')
+    if busctl --user set-property "$bus" "$obj" "$iface" Volume d "$next" 2>/dev/null; then
+      exit 0
+    fi
+  fi
+fi
+
+# Fallback: adjust Spotify's PipeWire playback stream(s) directly (capped at 100%).
+if command -v pw-dump >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v wpctl >/dev/null 2>&1; then
+  mapfile -t ids < <(
+    pw-dump 2>/dev/null | jq -r '
+      .[]
+      | select(.type == "PipeWire:Interface:Node")
+      | select((.info.props["media.class"] // "") == "Stream/Output/Audio")
+      | select(((.info.props["application.name"] // .info.props["node.name"] // "") | ascii_downcase) == "spotify")
+      | .id
+    '
+  )
+  for id in "${ids[@]}"; do
+    [[ -n "$id" ]] || continue
+    if [[ "$sign" == "+" ]]; then
+      wpctl set-volume -l 1.0 "$id" "${pct}%+" 2>/dev/null || true
+    else
+      wpctl set-volume "$id" "${pct}%-" 2>/dev/null || true
+    fi
+  done
+fi
