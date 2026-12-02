@@ -69,6 +69,25 @@ hl.bind("SUPER + F", toggle_floating, { description = "Toggle floating" })
 hl.unbind("SUPER + SHIFT + T")
 hl.bind("SUPER + SHIFT + T", toggle_floating, { description = "Toggle floating" })
 
+-- Suppress Super-tap quick access / game overlay while Fortnite is focused
+-- (keeps SUPER+<key> combos working; prevents accidental mid-fight popups).
+local function is_fortnite_window(w)
+	if not w then
+		return false
+	end
+	local cls = (w.class or w.initial_class or ""):lower()
+	local title = (w.title or w.initial_title or ""):lower()
+	return cls == "steam_proton" and title:match("^fortnite") ~= nil
+end
+
+hl.unbind("SUPER + SUPER_L")
+hl.bind("SUPER + SUPER_L", function()
+	if is_fortnite_window(hl.get_active_window()) then
+		return
+	end
+	hl.exec_cmd((os.getenv("HOME") or "/home/soulis") .. "/.local/bin/dms-game-overlay")
+end, { release = true, description = "Toggle Game Control Center" })
+
 -- Discord shortcuts
 hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
 hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window = "class:^(discord)$" }), { description = "Discord toggle deafen" })

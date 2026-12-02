@@ -344,6 +344,42 @@ hl.bind("switch:off:Lid Switch", function()
 	end, { timeout = 500, type = "oneshot" })
 end, { locked = true, description = "Wake laptop screen on lid open" })
 
+-- Fortnite: remap Left Alt -> Right Ctrl via XKB only while focused so
+-- synced Windows keybinds work and Left Alt+Tab cannot pull focus away.
+-- Uses ~/.config/xkb/{rules/evdev,symbols/fortnite} (zero uinput / EAC-safe).
+local fortnite_keymap_active = false
+
+local function is_fortnite(w)
+	if not w then
+		return false
+	end
+	local cls = (w.class or w.initial_class or ""):lower()
+	local title = (w.title or w.initial_title or ""):lower()
+	return cls == "steam_proton" and title:match("^fortnite") ~= nil
+end
+
+local function sync_fortnite_keymap(w)
+	local want = is_fortnite(w)
+	if want == fortnite_keymap_active then
+		return
+	end
+	fortnite_keymap_active = want
+	hl.config({
+		input = {
+			kb_options = want and "fortnite:lalt_rctrl" or "",
+		},
+	})
+end
+
+hl.on("window.active", sync_fortnite_keymap)
+hl.on("window.title", function(w)
+	local active = hl.get_active_window()
+	if active and w and active.address == w.address then
+		sync_fortnite_keymap(active)
+	end
+end)
+sync_fortnite_keymap(hl.get_active_window())
+
 -- Machine-specific overrides (loaded if present, e.g. from desktop or laptop packages)
 pcall(require, "desktop")
 pcall(require, "laptop")

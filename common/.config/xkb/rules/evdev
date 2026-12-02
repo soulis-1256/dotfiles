@@ -1,0 +1,4 @@
+! option = symbols
+  fortnite:lalt_rctrl = +fortnite(lalt_rctrl)
+
+! include %S/evdev

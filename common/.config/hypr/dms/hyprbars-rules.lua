@@ -47,6 +47,7 @@ _G.hyprbars_blacklist = {
 		"org\\.gnome\\.Loupe",
 		"[sS]team.*",
 		"steam_app_.*",
+		"EpicGamesLauncher",
 		".*\\.exe.*",
 		"[uU]nreal.*",
 	},

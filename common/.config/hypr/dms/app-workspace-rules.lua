@@ -25,10 +25,17 @@ hl.window_rule({
 	no_initial_focus = true,
 })
 
--- Spotify on 7
+-- Epic Games Launcher on 7 (silent so it does not steal the active workspace)
+hl.window_rule({
+	match = { class = "^(EpicGamesLauncher)$" },
+	workspace = "7 silent",
+	no_initial_focus = true,
+})
+
+-- Spotify on 6
 hl.window_rule({
 	match = { class = "^([sS]potify)$" },
-	workspace = "7 silent",
+	workspace = "6 silent",
 	no_initial_focus = true,
 })
 
@@ -43,6 +50,13 @@ hl.window_rule({
 hl.window_rule({
 	match = { class = "^(steam_app_.*|.*\\.exe.*)$" },
 	immediate = true,
+	workspace = "9",
+	suppress_event = "fullscreenoutput",
+})
+
+-- Fortnite (Epic Games Launcher / Proton) on workspace 9
+hl.window_rule({
+	match = { class = "^(steam_proton)$", title = "^(Fortnite.*)$" },
 	workspace = "9",
 	suppress_event = "fullscreenoutput",
 })
