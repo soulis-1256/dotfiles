@@ -69,35 +69,39 @@ hl.bind("SUPER + F", toggle_floating, { description = "Toggle floating" })
 hl.unbind("SUPER + SHIFT + T")
 hl.bind("SUPER + SHIFT + T", toggle_floating, { description = "Toggle floating" })
 
--- Suppress Super-tap quick access / game overlay and Super+Tab overview while
--- Fortnite is focused (prevents accidental mid-fight popups).
-local function is_fortnite_window(w)
-	if not w then
-		return false
-	end
-	local cls = (w.class or w.initial_class or ""):lower()
-	local title = (w.title or w.initial_title or ""):lower()
-	return cls == "steam_proton" and title:match("^fortnite") ~= nil
-end
-
-hl.unbind("SUPER + SUPER_L")
-hl.bind("SUPER + SUPER_L", function()
-	if is_fortnite_window(hl.get_active_window()) then
-		return
-	end
-	hl.exec_cmd((os.getenv("HOME") or "/home/soulis") .. "/.local/bin/dms-game-overlay")
-end, { release = true, description = "Toggle Game Control Center" })
-
-hl.unbind("SUPER + TAB")
-hl.bind("SUPER + TAB", function()
-	if is_fortnite_window(hl.get_active_window()) then
-		return
-	end
-	hl.exec_cmd("dms ipc call hypr toggleOverview")
-end, { description = "Toggle Overview" })
-
 -- Discord shortcuts
 hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
 hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window = "class:^(discord)$" }), { description = "Discord toggle deafen" })
 hl.bind("F24", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "M", window = "class:^(discord)$" }), { description = "Discord toggle mute" })
 hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
+
+-- Whitelisted keybinds active while Fortnite is focused (entered/exited
+-- automatically by the Fortnite focus hook in hyprland.lua). Everything else
+-- (Super tap, Super+Tab, Super+Q/E/F/W/V/space/L/P, Ctrl+Shift+R, Alt+Tab,
+-- Super+LMB/RMB/scroll, etc.) is disabled and passes through.
+hl.define_submap("fortnite", function()
+	for i = 1, 9 do
+		hl.bind("SUPER + " .. i, hl.dsp.focus({ workspace = tostring(i) }))
+	end
+	hl.bind("SUPER + 0", hl.dsp.focus({ workspace = "10" }), { description = "Workspace 10" })
+
+	hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("dms ipc call audio increment 3"), { locked = true, repeating = true })
+	hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("dms ipc call audio decrement 3"), { locked = true, repeating = true })
+	hl.bind("XF86AudioMute", hl.dsp.exec_cmd("dms ipc call audio mute"), { locked = true })
+	hl.bind("XF86AudioMicMute", hl.dsp.exec_cmd("dms ipc call audio micmute"), { locked = true })
+	hl.bind("XF86AudioPause", hl.dsp.exec_cmd("dms ipc call mpris playPause"), { locked = true })
+	hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("dms ipc call mpris playPause"), { locked = true })
+	hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("dms ipc call mpris previous"), { locked = true })
+	hl.bind("XF86AudioNext", hl.dsp.exec_cmd("dms ipc call mpris next"), { locked = true })
+	hl.bind("CTRL + XF86AudioRaiseVolume", hl.dsp.exec_cmd("dms ipc call mpris increment 3"), { locked = true, repeating = true })
+	hl.bind("CTRL + XF86AudioLowerVolume", hl.dsp.exec_cmd("dms ipc call mpris decrement 3"), { locked = true, repeating = true })
+	hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd([[dms ipc call brightness increment 5 ""]]), { locked = true, repeating = true })
+	hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd([[dms ipc call brightness decrement 5 ""]]), { locked = true, repeating = true })
+
+	hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
+	hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window = "class:^(discord)$" }), { description = "Discord toggle deafen" })
+	hl.bind("F24", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "M", window = "class:^(discord)$" }), { description = "Discord toggle mute" })
+	hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
+
+	hl.bind("Print", hl.dsp.exec_cmd("dms screenshot --no-confirm -d /tmp"), { description = "dms screenshot" })
+end)

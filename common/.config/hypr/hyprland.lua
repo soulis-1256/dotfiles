@@ -344,12 +344,12 @@ hl.bind("switch:off:Lid Switch", function()
 	end, { timeout = 500, type = "oneshot" })
 end, { locked = true, description = "Wake laptop screen on lid open" })
 
--- Fortnite: remap Left Alt -> Right Ctrl via XKB only while focused so
--- synced Windows keybinds work and Left Alt+Tab cannot pull focus away.
--- Uses ~/.config/xkb/{rules/evdev,symbols/fortnite} (zero uinput / EAC-safe).
--- Defer keymap reloads while any modifier is held: changing input.kb_options
--- rebuilds xkb_state and drops held modifiers (e.g. holding Super while
--- hopping across workspaces 9 -> 1 -> 2).
+-- Fortnite focus hook:
+-- 1. Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua)
+--    immediately on focus so accidental Super/Ctrl+Shift/Alt combos cannot disrupt play.
+-- 2. Remap Left Alt -> Right Ctrl via XKB (~/.config/xkb/{rules/evdev,symbols/fortnite},
+--    zero uinput / EAC-safe), deferred while any modifier is held so rebuilding
+--    xkb_state does not drop held modifiers (e.g. holding Super across workspaces).
 local fortnite_keymap_active = false
 local fortnite_keymap_pending = false
 local fortnite_keymap_timer = false
@@ -383,8 +383,16 @@ local function is_fortnite(w)
 	return cls == "steam_proton" and title:match("^fortnite") ~= nil
 end
 
-local function sync_fortnite_keymap(w)
+local function sync_fortnite_state(w)
 	local want = is_fortnite(w)
+
+	local cur_submap = hl.get_current_submap()
+	if want and cur_submap ~= "fortnite" then
+		hl.dispatch(hl.dsp.submap("fortnite"))
+	elseif not want and cur_submap == "fortnite" then
+		hl.dispatch(hl.dsp.submap("reset"))
+	end
+
 	if want == fortnite_keymap_active then
 		fortnite_keymap_pending = false
 		return
@@ -402,14 +410,21 @@ local function sync_fortnite_keymap(w)
 	})
 end
 
-hl.on("window.active", sync_fortnite_keymap)
+hl.on("window.active", sync_fortnite_state)
 hl.on("workspace.active", function()
-	sync_fortnite_keymap(hl.get_active_window())
+	sync_fortnite_state(hl.get_active_window())
+end)
+hl.on("window.close", function(w)
+	if is_fortnite(w) then
+		hl.timer(function()
+			sync_fortnite_state(hl.get_active_window())
+		end, { timeout = 1, type = "oneshot" })
+	end
 end)
 hl.on("window.title", function(w)
 	local active = hl.get_active_window()
 	if active and w and active.address == w.address then
-		sync_fortnite_keymap(active)
+		sync_fortnite_state(active)
 	end
 end)
 hl.on("input.keyboard.key", function()
@@ -420,11 +435,11 @@ hl.on("input.keyboard.key", function()
 	hl.timer(function()
 		fortnite_keymap_timer = false
 		if fortnite_keymap_pending then
-			sync_fortnite_keymap(hl.get_active_window())
+			sync_fortnite_state(hl.get_active_window())
 		end
 	end, { timeout = 1, type = "oneshot" })
 end)
-sync_fortnite_keymap(hl.get_active_window())
+sync_fortnite_state(hl.get_active_window())
 
 -- Machine-specific overrides (loaded if present, e.g. from desktop or laptop packages)
 pcall(require, "desktop")
