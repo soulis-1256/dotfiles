@@ -1,0 +1,10 @@
+[Desktop Entry]
+Categories=Game;
+Comment=Epic Games Launcher
+Exec=env PROTON_ENABLE_WAYLAND=1 PROTON_WAYLAND_MONITOR=DP-1 EpicGamesLauncher %u
+Icon=EpicGamesLauncher
+Name=Epic Games Launcher
+Terminal=false
+Type=Application
+StartupWMClass=EpicGamesLauncher
+MimeType=x-scheme-handler/com.epicgames.launcher;
