@@ -69,12 +69,6 @@ hl.bind("SUPER + F", toggle_floating, { description = "Toggle floating" })
 hl.unbind("SUPER + SHIFT + T")
 hl.bind("SUPER + SHIFT + T", toggle_floating, { description = "Toggle floating" })
 
--- Discord shortcuts
-hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
-hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window = "class:^(discord)$" }), { description = "Discord toggle deafen" })
-hl.bind("F24", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "M", window = "class:^(discord)$" }), { description = "Discord toggle mute" })
-hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
-
 local function has_monitor(name)
 	for _, m in ipairs(hl.get_monitors() or {}) do
 		if m.name == name then
@@ -179,6 +173,61 @@ local function find_discord()
 	end
 	return nil
 end
+
+-- Discord shortcuts: Mute & Deafen go through Discord's StatusNotifierItem DBusMenu
+-- (discord-voice-toggle) instead of send_shortcut so Hyprland never switches Wayland
+-- keyboard focus away from games (avoiding wl_keyboard.leave dropping held W/Shift/etc.).
+local discord_voice_toggle = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/discord-voice-toggle"
+
+local function toggle_discord_voice(action)
+	local dc = find_discord()
+	if not dc then
+		return
+	end
+	local pid = dc.pid and tostring(math.floor(dc.pid)) or ""
+	hl.exec_cmd(discord_voice_toggle .. " " .. action .. (pid ~= "" and (" " .. pid) or ""))
+end
+
+local function bind_discord_shortcuts()
+	hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
+	hl.bind("F23", function()
+		toggle_discord_voice("deafen")
+	end, { description = "Discord toggle deafen" })
+	hl.bind("F24", function()
+		toggle_discord_voice("mute")
+	end, { description = "Discord toggle mute" })
+end
+
+bind_discord_shortcuts()
+
+-- Left Ctrl tap -> toggle Discord mute (works globally and in the Fortnite submap).
+-- Handled via input.keyboard.key instead of hl.bind("CTRL + Control_L", ..., { release = true })
+-- because Hyprland's CBind::matches rejects modifier-only binds whenever ANY other key
+-- (e.g. W/Shift/Space while gaming) is already held before Control_L is pressed.
+-- Any key or modifier pressed BEFORE Control_L (even if released while Control_L is down)
+-- still triggers mute on release, while any NEW key pressed AFTER Control_L (e.g. Ctrl+C/V/T)
+-- marks the press as a normal Ctrl chord and suppresses mute.
+local LCTRL_KEYCODE = 37 -- evdev KEY_LEFTCTRL (29) + 8
+local lctrl_down = false
+local lctrl_used_as_chord = false
+
+hl.on("input.keyboard.key", function(keycode, _time_ms, state)
+	if keycode == LCTRL_KEYCODE then
+		if state == 1 then
+			lctrl_down = true
+			lctrl_used_as_chord = false
+		elseif state == 0 then
+			local should_toggle = lctrl_down and not lctrl_used_as_chord
+			lctrl_down = false
+			lctrl_used_as_chord = false
+			if should_toggle then
+				toggle_discord_voice("mute")
+			end
+		end
+	elseif state == 1 and lctrl_down then
+		lctrl_used_as_chord = true
+	end
+end)
 
 local function open_spotify_scratchpad(sp)
 	if sp then
@@ -305,8 +354,46 @@ hl.bind("SUPER + S", toggle_spotify, { description = "Toggle Spotify scratchpad"
 
 -- Spotify-only volume controls (global + Fortnite submap)
 local spotify_vol = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/spotify-volume"
+local SPOTIFY_VOL_STEP = 5
+local SPOTIFY_FLUSH_MS = 40
+local spotify_pending_delta = 0
+local spotify_flush_armed = false
+
+local function dispatch_spotify_volume(delta)
+	if delta == 0 then
+		return
+	end
+	local arg = (delta > 0) and ("+" .. tostring(delta)) or tostring(delta)
+	hl.exec_cmd(spotify_vol .. " " .. arg)
+end
+
+local function flush_spotify_volume()
+	if spotify_pending_delta ~= 0 then
+		local delta = spotify_pending_delta
+		spotify_pending_delta = 0
+		dispatch_spotify_volume(delta)
+		hl.timer(flush_spotify_volume, { timeout = SPOTIFY_FLUSH_MS, type = "oneshot" })
+	else
+		spotify_flush_armed = false
+	end
+end
+
+-- Leading-edge + short-cadence coalescing: notch #1 applies immediately (0ms delay),
+-- and rapid subsequent notches batch into a single invocation every SPOTIFY_FLUSH_MS.
+local function queue_spotify_volume(delta)
+	if not spotify_flush_armed then
+		spotify_flush_armed = true
+		dispatch_spotify_volume(delta)
+		hl.timer(flush_spotify_volume, { timeout = SPOTIFY_FLUSH_MS, type = "oneshot" })
+	else
+		spotify_pending_delta = spotify_pending_delta + delta
+	end
+end
+
 hl.unbind("SUPER + mouse_up")
 hl.unbind("SUPER + mouse_down")
+hl.unbind("SUPER + CTRL + mouse_up")
+hl.unbind("SUPER + CTRL + mouse_down")
 hl.unbind("SUPER + code:20")
 hl.unbind("SUPER + code:21")
 hl.unbind("SUPER + minus")
@@ -315,13 +402,27 @@ hl.unbind("SUPER + SHIFT + minus")
 hl.unbind("SUPER + SHIFT + equal")
 
 local function bind_spotify_volume()
-	hl.bind("SUPER + mouse_up", hl.dsp.exec_cmd(spotify_vol .. " +5"), { locked = true, description = "Spotify volume up" })
-	hl.bind("SUPER + mouse_down", hl.dsp.exec_cmd(spotify_vol .. " -5"), { locked = true, description = "Spotify volume down" })
-	hl.bind("SUPER + code:21", hl.dsp.exec_cmd(spotify_vol .. " +5"), { locked = true, repeating = true, description = "Spotify volume up" })
-	hl.bind("SUPER + code:20", hl.dsp.exec_cmd(spotify_vol .. " -5"), { locked = true, repeating = true, description = "Spotify volume down" })
-	hl.bind("SUPER + SHIFT + code:21", hl.dsp.exec_cmd(spotify_vol .. " +5"), { locked = true, repeating = true, description = "Spotify volume up" })
-	hl.bind("SUPER + KP_Add", hl.dsp.exec_cmd(spotify_vol .. " +5"), { locked = true, repeating = true, description = "Spotify volume up" })
-	hl.bind("SUPER + KP_Subtract", hl.dsp.exec_cmd(spotify_vol .. " -5"), { locked = true, repeating = true, description = "Spotify volume down" })
+	hl.bind("SUPER + mouse_up", function()
+		queue_spotify_volume(SPOTIFY_VOL_STEP)
+	end, { locked = true, description = "Spotify volume up" })
+	hl.bind("SUPER + mouse_down", function()
+		queue_spotify_volume(-SPOTIFY_VOL_STEP)
+	end, { locked = true, description = "Spotify volume down" })
+	hl.bind("SUPER + code:21", function()
+		queue_spotify_volume(SPOTIFY_VOL_STEP)
+	end, { locked = true, repeating = true, description = "Spotify volume up" })
+	hl.bind("SUPER + code:20", function()
+		queue_spotify_volume(-SPOTIFY_VOL_STEP)
+	end, { locked = true, repeating = true, description = "Spotify volume down" })
+	hl.bind("SUPER + SHIFT + code:21", function()
+		queue_spotify_volume(SPOTIFY_VOL_STEP)
+	end, { locked = true, repeating = true, description = "Spotify volume up" })
+	hl.bind("SUPER + KP_Add", function()
+		queue_spotify_volume(SPOTIFY_VOL_STEP)
+	end, { locked = true, repeating = true, description = "Spotify volume up" })
+	hl.bind("SUPER + KP_Subtract", function()
+		queue_spotify_volume(-SPOTIFY_VOL_STEP)
+	end, { locked = true, repeating = true, description = "Spotify volume down" })
 end
 
 bind_spotify_volume()
@@ -353,10 +454,7 @@ hl.define_submap("fortnite", function()
 	hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd([[dms ipc call brightness increment 5 ""]]), { locked = true, repeating = true })
 	hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd([[dms ipc call brightness decrement 5 ""]]), { locked = true, repeating = true })
 
-	hl.bind("F22", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "G", window = "class:^(discord)$" }), { description = "Discord start streaming" })
-	hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window = "class:^(discord)$" }), { description = "Discord toggle deafen" })
-	hl.bind("F24", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "M", window = "class:^(discord)$" }), { description = "Discord toggle mute" })
-	hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
+	bind_discord_shortcuts()
 
 	hl.bind("Print", hl.dsp.exec_cmd("dms screenshot --no-confirm -d /tmp"), { description = "dms screenshot" })
 

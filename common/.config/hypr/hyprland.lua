@@ -52,6 +52,9 @@ hl.config({
 		-- Don't re-centre a tiled window under the cursor when it is dragged
 		-- out into a floating one (prevents the jump on drag-out).
 		drag_center_window = false,
+		-- Allow every mouse-wheel notch to trigger scroll keybinds (Super+scroll
+		-- Spotify volume) instead of dropping/leaking notches for 300ms.
+		scroll_event_delay = 0,
 	},
 	input = {
 		kb_layout = "us,gr",

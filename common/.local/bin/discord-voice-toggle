@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Toggle Discord Mute or Deafen via its StatusNotifierItem DBusMenu without
+# touching Wayland keyboard focus (so held game keys like W/Shift never drop).
+# Usage: discord-voice-toggle <mute|deafen> [discord-pid]
+set -euo pipefail
+
+action="${1:-mute}"
+pid="${2:-}"
+
+case "${action,,}" in
+  mute)   target="mute" ;;
+  deafen) target="deafen" ;;
+  *)
+    echo "Usage: discord-voice-toggle <mute|deafen> [pid]" >&2
+    exit 2
+    ;;
+esac
+
+try_bus() {
+  local bus="$1"
+  local attempt layout id blocked
+  for attempt in 1 2; do
+    layout=$(busctl --user -j call "$bus" /com/canonical/dbusmenu com.canonical.dbusmenu GetLayout iias -- 0 -1 1 label 2>/dev/null) || return 1
+
+    id=$(jq -r --arg t "$target" '
+      .data[1][2][]?
+      | select((.data[1].label.data // "" | ascii_downcase) == $t)
+      | .data[0]
+    ' <<<"$layout" | head -n 1)
+
+    if [[ "$id" =~ ^[0-9]+$ ]]; then
+      if busctl --user call "$bus" /com/canonical/dbusmenu com.canonical.dbusmenu Event isvu "$id" clicked i 0 0 >/dev/null 2>&1; then
+        return 0
+      fi
+      # Discord increments DBusMenu item IDs when rebuilding its tray menu;
+      # retry once if the item ID raced with a menu rebuild.
+      continue
+    fi
+
+    # If Discord's menu is alive but reports Server Muted / Suppressed / Server Deafened,
+    # treat as handled so we do not fall back to focus-stealing send_shortcut.
+    blocked=$(jq -r --arg t "$target" '
+      [ .data[1][2][]?.data[1].label.data // "" | ascii_downcase ]
+      | if $t == "mute" then
+          any(. == "server muted" or . == "suppressed")
+        else
+          any(. == "server deafened")
+        end
+    ' <<<"$layout")
+    [[ "$blocked" == "true" ]] && return 0
+    return 1
+  done
+  return 1
+}
+
+# Fast path: Discord's window PID directly maps to its StatusNotifierItem bus name.
+if [[ "$pid" =~ ^[0-9]+$ ]]; then
+  if try_bus "org.freedesktop.StatusNotifierItem-${pid}-1"; then
+    exit 0
+  fi
+fi
+
+# Fallback: discover Discord's StatusNotifierItem bus name dynamically.
+while read -r bus _ proc _; do
+  [[ "$bus" == org.freedesktop.StatusNotifierItem-* ]] || continue
+  if [[ "${proc,,}" == *discord* || "${proc,,}" == *vesktop* || "${proc,,}" == *equibop* ]]; then
+    if try_bus "$bus"; then
+      exit 0
+    fi
+  fi
+done < <(busctl --user list --no-legend 2>/dev/null)
+
+# Last-resort fallback only if Discord exposes no DBusMenu tray icon at all.
+if command -v hyprctl >/dev/null 2>&1; then
+  key="M"
+  [[ "$target" == "deafen" ]] && key="D"
+  hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"${key}\", window = \"class:^(discord)$\" })" >/dev/null 2>&1 || true
+fi

@@ -18,8 +18,12 @@ if ! [[ "$pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   exit 2
 fi
 
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp}"
+lock_file="${runtime_dir}/spotify-volume.lock"
+state_file="${runtime_dir}/spotify-volume.state"
+
 # Serialize rapid mouse-wheel notches so read-modify-write never drops steps.
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/spotify-volume.lock"
+exec 9>"$lock_file"
 flock -w 1 9 || exit 0
 
 # Prefer Spotify's MPRIS Volume property (works even while paused and stays
@@ -29,15 +33,34 @@ obj="/org/mpris/MediaPlayer2"
 iface="org.mpris.MediaPlayer2.Player"
 
 if cur_raw=$(busctl --user get-property "$bus" "$obj" "$iface" Volume 2>/dev/null); then
-  cur=$(awk '{print $2}' <<<"$cur_raw")
-  if [[ "$cur" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    next=$(awk -v c="$cur" -v s="$sign" -v p="$pct" 'BEGIN {
+  IFS=. read -r sec usec <<<"$EPOCHREALTIME"
+  now_ms=$(( sec * 1000 + 10#${usec:0:3} ))
+
+  # Trust our last written target for 450ms so closely-spaced flushes don't
+  # read a stale pre-update Volume while Spotify's MPRIS layer catches up.
+  base=""
+  if [[ -r "$state_file" ]]; then
+    read -r prev_ms prev_vol <"$state_file" || true
+    if [[ "${prev_ms:-}" =~ ^[0-9]+$ && "${prev_vol:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+      if (( now_ms - prev_ms >= 0 && now_ms - prev_ms <= 450 )); then
+        base="$prev_vol"
+      fi
+    fi
+  fi
+
+  if [[ -z "$base" ]]; then
+    read -r _ base <<<"$cur_raw"
+  fi
+
+  if [[ "$base" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    next=$(awk -v c="$base" -v s="$sign" -v p="$pct" 'BEGIN {
       v = (s == "+") ? c + (p / 100.0) : c - (p / 100.0);
       if (v < 0.0) v = 0.0;
       if (v > 1.0) v = 1.0;
       printf "%.4f\n", v;
     }')
     if busctl --user set-property "$bus" "$obj" "$iface" Volume d "$next" 2>/dev/null; then
+      printf '%s %s\n' "$now_ms" "$next" >"$state_file"
       exit 0
     fi
   fi
