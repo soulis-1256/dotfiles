@@ -2,6 +2,8 @@
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
+#include <hyprland/src/desktop/state/ViewQuery.hpp>
+#include <hyprland/src/desktop/state/ViewState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/state/LayerState.hpp>
 #include <hyprland/src/desktop/state/ViewHitTester.hpp>
@@ -179,8 +181,31 @@ std::string CHyprBar::getDisplayName() {
     return "Hyprbar";
 }
 
+// Ignore bar interaction while a native pointer constraint (locked/confined
+// pointer, e.g. a Wayland game) is active or another window holds stay_focused
+// (forceFocus). Hyprland's CInputManager::mouseMoveUnified emits
+// input.mouse.move and caches m_lastCursorPosFloored BEFORE
+// m_pointerConstraints.apply() warps the pointer back, which can strand the
+// internal cursor 1px across a monitor seam on consecutive identical steps.
+// Because hyprbars hooks input.mouse.button / input.mouse.move before
+// CInputManager::processMouseDownNormal's !isConstrained() guard, bailing out
+// here prevents a stray bar click, bar-border resize, or cursor-shape override
+// on an adjacent monitor from stealing focus out of a constrained window.
+static bool inputBlockedByFocusOrConstraint(const PHLWINDOW& self) {
+    if (g_pInputManager->isConstrained())
+        return true;
+
+    if (const auto FORCED = Desktop::viewState()->query().forceFocus().runWindow(); FORCED && FORCED != self)
+        return true;
+
+    return false;
+}
+
 bool CHyprBar::inputIsValid() {
     if (m_hidden)
+        return false;
+
+    if (inputBlockedByFocusOrConstraint(m_pWindow.lock()))
         return false;
 
     if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
@@ -450,6 +475,11 @@ void CHyprBar::onMouseMove(Vector2D coords) {
     // as maximized here). Gating on iconOnHover left hover stuck until some
     // other redraw happened.
     damageOnButtonHover();
+
+    if (inputBlockedByFocusOrConstraint(m_pWindow.lock())) {
+        clearSpecialCursor();
+        return;
+    }
 
     if (m_bDragPending && !m_bTouchEv && validMapped(m_pWindow) && m_touchId == 0) {
         m_bDragPending = false;
@@ -1149,7 +1179,8 @@ void CHyprBar::damageOnButtonHover() {
     unsigned int newState = 0;
     const auto   barBox   = assignedBoxGlobal();
     const auto   mouse    = g_pInputManager->getMouseCoordsInternal();
-    bool         overBar  = barBox.w > 0 && barBox.h > 0 && VECINRECT(mouse, barBox.x, barBox.y, barBox.x + barBox.w, barBox.y + barBox.h);
+    bool         overBar  = !inputBlockedByFocusOrConstraint(m_pWindow.lock()) && barBox.w > 0 && barBox.h > 0 &&
+        VECINRECT(mouse, barBox.x, barBox.y, barBox.x + barBox.w, barBox.y + barBox.h);
 
     // Another floating window (or top/overlay layer surface) covers the
     // cursor: our buttons must not light up underneath it. This only ever

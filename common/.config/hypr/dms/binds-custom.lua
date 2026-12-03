@@ -75,23 +75,6 @@ hl.bind("F23", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "D", window =
 hl.bind("F24", hl.dsp.send_shortcut({ mods = "CTRL + SHIFT", key = "M", window = "class:^(discord)$" }), { description = "Discord toggle mute" })
 hl.bind("CTRL + Control_L", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.send_shortcut({ mods = \"CTRL + SHIFT\", key = \"M\", window = \"class:^(discord)$\" })'"), { release = true, description = "Discord toggle mute" })
 
-local function unlock_fortnite()
-	local active = hl.get_active_window()
-	if active then
-		pcall(function()
-			hl.dispatch(hl.dsp.window.tag({ tag = "-fn_lock", window = active }))
-		end)
-	end
-	for _, c in ipairs(hl.get_windows() or {}) do
-		local cls = (c.class or c.initial_class or ""):lower()
-		if cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe" then
-			pcall(function()
-				hl.dispatch(hl.dsp.window.tag({ tag = "-fn_lock", window = c }))
-			end)
-		end
-	end
-end
-
 local function has_monitor(name)
 	for _, m in ipairs(hl.get_monitors() or {}) do
 		if m.name == name then
@@ -198,7 +181,6 @@ local function find_discord()
 end
 
 local function open_spotify_scratchpad(sp)
-	unlock_fortnite()
 	if sp then
 		if not (sp.workspace and sp.workspace.name == "special:spotify") then
 			pcall(function()
@@ -290,18 +272,7 @@ end
 hl.on("window.open", maybe_open_new_spotify)
 hl.on("window.class", maybe_open_new_spotify)
 
-local prev_dp1_cursor = nil
-
 local function focus_discord()
-	local dp1 = has_monitor("DP-1")
-	if dp1 then
-		local p = hl.get_cursor_pos()
-		if cursor_on_monitor(p, dp1) then
-			prev_dp1_cursor = { x = p.x, y = p.y }
-		end
-	end
-
-	unlock_fortnite()
 	hl.dispatch(hl.dsp.focus({ workspace = "10" }))
 
 	local dc = find_discord()
@@ -330,23 +301,7 @@ local function focus_discord()
 	end
 end
 
-local function toggle_discord()
-	local ws = hl.get_active_workspace()
-	if ws and ws.id == 10 then
-		local dp1 = has_monitor("DP-1")
-		if dp1 then
-			hl.dispatch(hl.dsp.focus({ monitor = "DP-1" }))
-			move_cursor_to_monitor(dp1, prev_dp1_cursor)
-		else
-			hl.dispatch(hl.dsp.focus({ monitor = "r" }))
-		end
-		return
-	end
-	focus_discord()
-end
-
 hl.bind("SUPER + S", toggle_spotify, { description = "Toggle Spotify scratchpad" })
-hl.bind("SUPER + D", toggle_discord, { description = "Toggle Discord (Workspace 10)" })
 
 -- Spotify-only volume controls (global + Fortnite submap)
 local spotify_vol = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/spotify-volume"
@@ -379,13 +334,9 @@ hl.define_submap("fortnite", function()
 	for i = 1, 9 do
 		hl.bind("SUPER + " .. i, hl.dsp.focus({ workspace = tostring(i) }))
 	end
-	hl.bind("SUPER + 0", focus_discord, { description = "Unlock Fortnite, focus Discord, and move cursor to DP-2" })
-	hl.bind("SUPER + D", toggle_discord, { description = "Toggle Discord (Workspace 10)" })
+	hl.bind("SUPER + 0", focus_discord, { description = "Focus Discord and move cursor to DP-2" })
 	hl.bind("SUPER + S", toggle_spotify, { description = "Toggle Spotify scratchpad" })
-	hl.bind("SUPER + TAB", function()
-		unlock_fortnite()
-		hl.exec_cmd("dms ipc call hypr toggleOverview")
-	end, { description = "Toggle workspace overview" })
+	hl.bind("SUPER + TAB", hl.dsp.exec_cmd("dms ipc call hypr toggleOverview"), { description = "Toggle workspace overview" })
 
 	bind_spotify_volume()
 

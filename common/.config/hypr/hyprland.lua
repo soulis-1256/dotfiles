@@ -284,8 +284,12 @@ hl.config({
 -- Hyprland's CLayerSurface::onMap() forces pointer focus onto any newly mapped
 -- OnDemand/Exclusive layer, even when the cursor is still over the bar. Clicks
 -- then go to that layer (or nowhere, if they land in an input-region hole) until
--- the mouse moves. Re-hit-test pointer focus after DMS popouts/modals map.
+-- the mouse moves. Re-hit-test pointer focus after DMS popouts/modals map,
+-- skipping non-focusable overlays (notifications/OSD/toasts) and active gaming.
 hl.on("layer.opened", function(layer)
+	if hl.get_current_submap() == "fortnite" then
+		return
+	end
 	local ns = layer and layer.namespace or ""
 	if ns:sub(1, 4) ~= "dms:" then
 		return
@@ -293,7 +297,14 @@ hl.on("layer.opened", function(layer)
 	if ns:find(":background$") or ns:find(":clickcatcher$") then
 		return
 	end
-	if ns:find("^dms:bar") or ns:find("wallpaper") or ns == "dms:tooltip" then
+	if
+		ns:find("^dms:bar")
+		or ns:find("wallpaper")
+		or ns == "dms:tooltip"
+		or ns == "dms:notification-popup"
+		or ns == "dms:osd"
+		or ns == "dms:toast"
+	then
 		return
 	end
 	local p = hl.get_cursor_pos()
@@ -345,11 +356,24 @@ hl.bind("switch:off:Lid Switch", function()
 end, { locked = true, description = "Wake laptop screen on lid open" })
 
 -- Fortnite focus hook:
--- Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua)
--- and tag Fortnite with +fn_lock (stay_focused) while focused; Super+0 removes
--- -fn_lock to focus Discord on DP-2 without leaving workspace 9.
--- Upstream Hyprland pointer-confinement edge-slip workaround (remove fn_lock
--- once fixed): https://github.com/hyprwm/Hyprland/discussions/16614
+-- 1. Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
+-- 2. Work around two interlocking Hyprland 0.57.x pointer-constraint bugs without
+--    needing stay_focused (so menus still let you move to DP-2 and click Discord):
+--    - Bug 1 (InputManager.cpp mouseMoveUnified): m_lastCursorPosFloored is cached
+--      with the unclamped coordinate BEFORE m_pointerConstraints.apply() warps
+--      m_pointerPos back. Two consecutive identical left steps at the DP-1/DP-2
+--      seam hit the early-return check, skip apply(), and strand m_pointerPos 1px
+--      onto DP-2 (x = 1079.x) even while locked/confined.
+--    - Bug 2 (InputManager.cpp processMouseDownNormal): general:resize_on_border
+--      runs BEFORE the !isConstrained() click-focus guard and starts a resize drag
+--      on DP-2's right border (x in [1079, 1080)), which calls rawWindowFocus()
+--      and steals focus out of Fortnite (even bypassing stay_focused).
+--    Paired with the matching isConstrained() guard in plugins/hyprbars/barDeco.cpp,
+--    disabling general:resize_on_border while Fortnite is focused makes Bug 1's 1px
+--    seam strand harmless during gameplay because Hyprland's own !isConstrained()
+--    check keeps clicks inside Fortnite.
+--    Remove the resize_on_border toggle once fixed upstream:
+--      https://github.com/hyprwm/Hyprland/discussions/16614
 local function is_fortnite(w)
 	if not w then
 		return false
@@ -359,6 +383,9 @@ local function is_fortnite(w)
 	return (cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe")
 		and title:match("^fortnite") ~= nil
 end
+
+local resize_on_border_disabled = false
+local saved_resize_on_border = true
 
 local function sync_fortnite_state(w)
 	local want = is_fortnite(w)
@@ -370,10 +397,17 @@ local function sync_fortnite_state(w)
 		hl.dispatch(hl.dsp.submap("reset"))
 	end
 
+	if want and not resize_on_border_disabled then
+		local cur = hl.get_config("general:resize_on_border")
+		saved_resize_on_border = (cur == nil) and true or (cur ~= false and cur ~= 0)
+		hl.config({ general = { resize_on_border = false } })
+		resize_on_border_disabled = true
+	elseif not want and resize_on_border_disabled then
+		hl.config({ general = { resize_on_border = saved_resize_on_border } })
+		resize_on_border_disabled = false
+	end
+
 	if want and w then
-		pcall(function()
-			hl.dispatch(hl.dsp.window.tag({ tag = "+fn_lock", window = w }))
-		end)
 		-- If Fortnite regains focus while the Spotify scratchpad is still open
 		-- on Fortnite's monitor (e.g. clicking back into the game), tuck it away.
 		local m = w.monitor

@@ -63,14 +63,3 @@ hl.window_rule({
 	workspace = "9",
 	suppress_event = "fullscreenoutput",
 })
--- Temporary workaround for Hyprland multi-monitor pointer-confinement edge-slip
--- bug where fast swipes at the DP-1/DP-2 seam leak cursor/focus onto DP-2:
---   https://github.com/hyprwm/Hyprland/discussions/16614
---   (related: https://github.com/hyprwm/Hyprland/issues/16466)
--- Tagged +fn_lock by hyprland.lua on focus; stripped by Super+0 in binds-custom.lua
--- to focus Discord on DP-2 without leaving ws 9. Remove this rule, the +fn_lock
--- tag in hyprland.lua, and the Super+0 unlock once fixed upstream.
-hl.window_rule({
-	match = { tag = "fn_lock" },
-	stay_focused = true,
-})
