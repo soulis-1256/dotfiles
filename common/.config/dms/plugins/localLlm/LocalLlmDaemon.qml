@@ -28,6 +28,7 @@ PluginComponent {
     property string selectedCtxShort: ""
     property string selectedKvQuant: "q8_0"
     property bool selectedUseLora: false
+    property string selectedEngramPath: ""
 
     property string runningModelId: ""
     property string runningName: "Local LLM"
@@ -260,6 +261,12 @@ PluginComponent {
         _runAction(["select", modelId, "--lora", enabled ? "on" : "off"], "", "");
     }
 
+    function setEngram(modelId, engramPath) {
+        if (!modelId)
+            return;
+        _runAction(["select", modelId, "--engram", engramPath || "bundled"], "", "");
+    }
+
     function refreshNow() {
         if (statusProc.running)
             return;
@@ -335,6 +342,7 @@ PluginComponent {
         selectedCtxShort = sel.ctx_short || "";
         selectedKvQuant = sel.kv_quant || "q8_0";
         selectedUseLora = !!sel.use_lora;
+        selectedEngramPath = sel.engram_path || "";
 
         const run = data.running || {};
         runningModelId = run.model_id || "";

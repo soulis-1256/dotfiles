@@ -17,6 +17,9 @@ Column {
     property string _syncedModelId: ""
     property int _syncedCtx: -1
     property int _pendingCtx: -1
+    property var engramOptions: []
+    property var engramOptionValues: []
+    property string _syncedEngramSig: ""
 
     readonly property string state: daemon?.serverState ?? "off"
     readonly property var tel: daemon?.telemetry ?? ({})
@@ -40,6 +43,31 @@ Column {
         return steps[idx];
     }
     readonly property string activeKvQuant: selModel?.settings?.kv_quant ?? "q8_0"
+    readonly property var modelEngrams: selModel?.engrams ?? []
+    readonly property string activeEngramPath: selModel?.settings?.engram_path ?? ""
+    readonly property string engramSig: {
+        const list = modelEngrams;
+        if (!list || list.length === 0)
+            return "";
+        return list.map(e => (e.path || "bundled") + "=" + (e.label || "")).join("|");
+    }
+    readonly property var activeEngramObj: {
+        const list = modelEngrams;
+        for (let i = 0; i < list.length; i++) {
+            if ((list[i].path || "") === activeEngramPath)
+                return list[i];
+        }
+        return list.length > 0 ? list[0] : null;
+    }
+
+    function _syncEngramOptions() {
+        if (engramSig === _syncedEngramSig)
+            return;
+        _syncedEngramSig = engramSig;
+        const list = modelEngrams;
+        engramOptions = list.map(e => e.label || e.quant || "Bundled");
+        engramOptionValues = list.map(e => e.path || "bundled");
+    }
 
     function _indexForCtx(ctxVal) {
         const steps = ctxSteps;
@@ -219,6 +247,8 @@ Column {
             return "Draft";
         case "lora":
             return "LoRA";
+        case "engram":
+            return "Engram";
         case "moe":
             return "MoE";
         case "hybrid":
@@ -234,6 +264,7 @@ Column {
         if (state === "failed")
             logsExpanded = true;
         _syncCtxFromBackend();
+        _syncEngramOptions();
     }
 
     onStateChanged: {
@@ -243,6 +274,7 @@ Column {
 
     onSelModelIdChanged: _syncCtxFromBackend()
     onBackendCtxChanged: _syncCtxFromBackend()
+    onEngramSigChanged: _syncEngramOptions()
 
     Timer {
         id: pendingCtxTimeout
@@ -423,6 +455,45 @@ Column {
                     const strVal = String(value);
                     if (strVal !== panel.activeKvQuant) {
                         panel.daemon?.setKvQuant(panel.selModel.id, strVal);
+                    }
+                }
+            }
+        }
+
+        // Optional Engram / PLE table selector (shown when extra/external engram tables are discovered)
+        CcListRow {
+            visible: panel.modelEngrams.length > 1 || (panel.modelEngrams.length === 1 && !!panel.modelEngrams[0].external)
+            iconName: "table_chart"
+            title: "Engram table"
+            subtitle: {
+                const e = panel.activeEngramObj;
+                if (!e)
+                    return "Per-layer n-gram table (SSD lazy)";
+                const parts = [];
+                if (e.size_gib)
+                    parts.push(e.size_gib.toFixed(1) + " GiB");
+                parts.push(e.external ? "external · SSD lazy" : "bundled · SSD lazy");
+                return parts.join(" · ");
+            }
+            trailingBadge: panel.modelEngrams.length === 1 ? (panel.activeEngramObj?.quant ?? "") : ""
+            trailingBadgeColor: Theme.primary
+
+            DDropdown {
+                visible: panel.modelEngrams.length > 1
+                anchors.verticalCenter: parent.verticalCenter
+                compactMode: true
+                dropdownWidth: CcMetrics.rowDropdownWidth
+                alignPopupRight: true
+                options: panel.engramOptions
+                optionValues: panel.engramOptionValues
+                currentValue: panel.activeEngramPath || "bundled"
+                onValueChanged: value => {
+                    if (!value || !panel.selModel)
+                        return;
+                    const strVal = String(value);
+                    const curVal = panel.activeEngramPath || "bundled";
+                    if (strVal !== curVal) {
+                        panel.daemon?.setEngram(panel.selModel.id, strVal === "bundled" ? "" : strVal);
                     }
                 }
             }

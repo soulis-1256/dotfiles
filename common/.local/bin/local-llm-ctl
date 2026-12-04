@@ -30,6 +30,7 @@ RUNNING_FILE = STATE_DIR / "running.json"
 TRANSITION_FILE = STATE_DIR / "transition.json"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
 GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
+GGUF_CACHE_VERSION = 3
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "models_dir": "~/models",
@@ -76,6 +77,43 @@ GGUF_FILE_TYPES: dict[int, str] = {
     36: "TQ1_0",
     37: "TQ2_0",
     38: "MXFP4",
+}
+
+# Standard ggml_type names (byte sizes are computed directly from GGUF tensor offsets)
+GGML_TENSOR_TYPE_NAMES: dict[int, str] = {
+    0: "F32",
+    1: "F16",
+    2: "Q4_0",
+    3: "Q4_1",
+    6: "Q5_0",
+    7: "Q5_1",
+    8: "Q8_0",
+    9: "Q8_1",
+    10: "Q2_K",
+    11: "Q3_K",
+    12: "Q4_K",
+    13: "Q5_K",
+    14: "Q6_K",
+    15: "Q8_K",
+    16: "IQ2_XXS",
+    17: "IQ2_XS",
+    18: "IQ3_XXS",
+    19: "IQ1_S",
+    20: "IQ4_NL",
+    21: "IQ3_S",
+    22: "IQ2_S",
+    23: "IQ4_XS",
+    24: "I8",
+    25: "I16",
+    26: "I32",
+    27: "I64",
+    28: "F64",
+    29: "IQ1_M",
+    30: "BF16",
+    34: "TQ1_0",
+    35: "TQ2_0",
+    39: "MXFP4",
+    40: "NVFP4",
 }
 
 KV_BYTES_PER_ELEM: dict[str, float] = {
@@ -179,10 +217,13 @@ KEEP_SUFFIXES = (
     ".block_count",
     ".context_length",
     ".embedding_length",
+    ".embedding_length_per_layer_input",
     ".expert_count",
     ".expert_used_count",
     ".full_attention_interval",
     ".nextn_predict_layers",
+    ".ple.head_vocab_sizes",
+    ".ple.head_offsets",
     ".attention.head_count",
     ".attention.head_count_kv",
     ".attention.key_length",
@@ -205,6 +246,9 @@ KEEP_GENERAL = {
     "general.sampling.top_p",
     "general.sampling.top_k",
     "general.sampling.min_p",
+    "general.alignment",
+    "split.no",
+    "split.count",
 }
 
 
@@ -216,7 +260,7 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
             ver = struct.unpack("<I", f.read(4))[0]
             if ver < 2 or ver > 3:
                 return None
-            _n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
 
             def read_str() -> str:
                 n = struct.unpack("<Q", f.read(8))[0]
@@ -259,6 +303,62 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
                 val = read_val(vtype, keep)
                 if keep and val is not None:
                     meta[key] = val
+
+            # Summarize exact tensor bytes using GGUF tensor offsets (works for any ggml_type)
+            raw_tensors: list[tuple[int, str, list[int], str]] = []
+            for _ in range(n_tensors):
+                tname = read_str()
+                nd = struct.unpack("<I", f.read(4))[0]
+                dims = list(struct.unpack(f"<{nd}Q", f.read(8 * nd))) if nd > 0 else []
+                ttype = struct.unpack("<I", f.read(4))[0]
+                offset = struct.unpack("<Q", f.read(8))[0]
+                t_label = GGML_TENSOR_TYPE_NAMES.get(ttype, f"T{ttype}")
+                raw_tensors.append((offset, tname, dims, t_label))
+
+            alignment = int(meta.get("general.alignment") or 32)
+            if alignment <= 0:
+                alignment = 32
+            header_end = f.tell()
+            data_start = ((header_end + alignment - 1) // alignment) * alignment
+            file_size = path.stat().st_size
+            data_len = max(0, file_size - data_start)
+
+            raw_tensors.sort(key=lambda x: x[0])
+            dense_bytes = 0
+            ple_bytes = 0
+            moe_by_layer: dict[int, int] = {}
+            ple_tensors: list[dict[str, Any]] = []
+
+            for idx, (offset, tname, dims, t_label) in enumerate(raw_tensors):
+                next_off = raw_tensors[idx + 1][0] if idx + 1 < len(raw_tensors) else data_len
+                nbytes = max(0, next_off - offset)
+
+                if "per_layer_token_embd" in tname:
+                    ple_bytes += nbytes
+                    ple_tensors.append(
+                        {
+                            "name": tname,
+                            "dims": dims,
+                            "type": t_label,
+                            "bytes": nbytes,
+                        }
+                    )
+                elif "_exps." in tname and tname.startswith("blk."):
+                    parts = tname.split(".", 2)
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        lid = int(parts[1])
+                        moe_by_layer[lid] = moe_by_layer.get(lid, 0) + nbytes
+                    else:
+                        dense_bytes += nbytes
+                else:
+                    dense_bytes += nbytes
+
+            meta["_n_tensors"] = int(n_tensors)
+            meta["_dense_bytes"] = dense_bytes
+            meta["_ple_bytes"] = ple_bytes
+            meta["_moe_layers"] = [[lid, b] for lid, b in sorted(moe_by_layer.items())]
+            if ple_tensors:
+                meta["_ple_tensors"] = ple_tensors
             return meta
     except (OSError, struct.error, ValueError):
         return None
@@ -266,7 +366,11 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
 
 def load_gguf_cache() -> dict[str, Any]:
     raw = read_json(GGUF_CACHE_FILE, {})
-    return raw if isinstance(raw, dict) else {}
+    if isinstance(raw, dict) and raw.get("_version") == GGUF_CACHE_VERSION:
+        raw.setdefault("files", {})
+        raw.setdefault("binaries", {})
+        return raw
+    return {"_version": GGUF_CACHE_VERSION, "files": {}, "binaries": {}}
 
 
 def get_gguf_meta_cached(path: Path, cache: dict[str, Any], dirty_flag: list[bool]) -> dict[str, Any] | None:
@@ -274,8 +378,9 @@ def get_gguf_meta_cached(path: Path, cache: dict[str, Any], dirty_flag: list[boo
         st = path.stat()
     except OSError:
         return None
+    files_cache = cache.setdefault("files", {})
     key = str(path)
-    entry = cache.get(key)
+    entry = files_cache.get(key)
     if (
         isinstance(entry, dict)
         and entry.get("mtime_ns") == st.st_mtime_ns
@@ -285,15 +390,88 @@ def get_gguf_meta_cached(path: Path, cache: dict[str, Any], dirty_flag: list[boo
         return entry["meta"]
     meta = parse_gguf_header(path)
     if meta is not None:
-        cache[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "meta": meta}
+        files_cache[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "meta": meta}
         dirty_flag[0] = True
     return meta
+
+
+def probe_binary_caps(binary: str, cache: dict[str, Any], dirty_flag: list[bool]) -> dict[str, bool]:
+    resolved = shutil.which(binary) or (binary if os.path.isfile(binary) else "")
+    if not resolved:
+        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False}
+    try:
+        st = Path(resolved).stat()
+    except OSError:
+        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False}
+    bins = cache.setdefault("binaries", {})
+    entry = bins.get(resolved)
+    if (
+        isinstance(entry, dict)
+        and entry.get("mtime_ns") == st.st_mtime_ns
+        and entry.get("size") == st.st_size
+        and isinstance(entry.get("caps"), dict)
+    ):
+        return entry["caps"]
+    rc, out, err = run_cmd([resolved, "--help"], timeout=4.0)
+    text = (out or "") + "\n" + (err or "")
+    caps = {
+        "ple": "--ple" in text or "--shard" in text,
+        "moe_cache": "--moe-cache-mib" in text,
+        "lazy_mode": "--lazy-mode" in text,
+        "load_mode": "--load-mode" in text,
+    }
+    if rc == 0 or text.strip():
+        bins[resolved] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "caps": caps}
+        dirty_flag[0] = True
+    return caps
+
+
+def extract_ple_tensor(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(meta, dict):
+        return None
+    pts = meta.get("_ple_tensors")
+    if isinstance(pts, list) and pts and isinstance(pts[0], dict):
+        return pts[0]
+    return None
+
+
+def compute_expected_ple_dims(
+    meta: dict[str, Any],
+    bundled_ple: dict[str, Any] | None,
+) -> list[int] | None:
+    if bundled_ple and isinstance(bundled_ple.get("dims"), list) and len(bundled_ple["dims"]) >= 2:
+        return [int(bundled_ple["dims"][0]), int(bundled_ple["dims"][1])]
+    arch = str(meta.get("general.architecture") or "")
+    p = f"{arch}." if arch else ""
+    embd = meta.get(f"{p}embedding_length_per_layer_input")
+    hv = meta.get(f"{p}ple.head_vocab_sizes")
+    ho = meta.get(f"{p}ple.head_offsets")
+    if isinstance(embd, (int, float)) and embd > 0:
+        raw_vocab = 0
+        if isinstance(ho, list) and isinstance(hv, list) and ho and hv and len(ho) == len(hv):
+            raw_vocab = int(ho[-1]) + int(hv[-1])
+        elif isinstance(hv, list) and hv:
+            raw_vocab = sum(int(x) for x in hv)
+        if raw_vocab > 0:
+            aligned = ((raw_vocab + 511) // 512) * 512
+            return [int(embd), aligned]
+    return None
+
+
+def ple_dims_compatible(candidate_dims: list[int], expected_dims: list[int] | None) -> bool:
+    if not expected_dims or len(candidate_dims) < 2 or len(expected_dims) < 2:
+        return False
+    if int(candidate_dims[0]) != int(expected_dims[0]):
+        return False
+    return abs(int(candidate_dims[1]) - int(expected_dims[1])) <= 1024
 
 
 def classify_gguf(path: Path, meta: dict[str, Any]) -> str:
     gtype = str(meta.get("general.type") or "").lower()
     arch = str(meta.get("general.architecture") or "").lower()
     low_name = path.name.lower()
+    if extract_ple_tensor(meta) is not None and not arch:
+        return "engram"
     if gtype == "mmproj" or arch == "clip" or low_name.startswith("mmproj"):
         return "mmproj"
     if gtype == "adapter" or "lora" in low_name:
@@ -437,6 +615,10 @@ def load_override(model_id: str) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def is_incomplete_download(path: Path) -> bool:
+    return Path(f"{path}.aria2").exists() or Path(f"{path}.part").exists()
+
+
 def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[dict[str, Any]]:
     models_root = Path(expand_path(str(cfg.get("models_dir") or "~/models")))
     if not models_root.is_dir():
@@ -448,24 +630,72 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
     cache = load_gguf_cache()
     cache_dirty = [False]
 
-    # Walk directories and group .gguf files per directory
+    # Walk directories and group .gguf / .gguf_file files per directory
     dirs_ggufs: dict[Path, list[Path]] = {}
     for dirpath, dirnames, filenames in os.walk(models_root, followlinks=True):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        ggufs = sorted(Path(dirpath) / f for f in filenames if f.lower().endswith(".gguf"))
+        ggufs = sorted(
+            Path(dirpath) / f
+            for f in filenames
+            if f.lower().endswith((".gguf", ".gguf_file")) and not is_incomplete_download(Path(dirpath) / f)
+        )
         if ggufs:
             dirs_ggufs[Path(dirpath)] = ggufs
 
-    discovered: list[dict[str, Any]] = []
+    # Pass 1: collect shared standalone engram/PLE tables (e.g. ~/models/engram/*.gguf_file)
+    shared_engrams: list[dict[str, Any]] = []
+    dir_engrams: dict[Path, list[dict[str, Any]]] = {}
+
+    def make_engram_record(fp: Path, meta: dict[str, Any]) -> dict[str, Any] | None:
+        pt = extract_ple_tensor(meta)
+        if not pt:
+            return None
+        try:
+            st = fp.stat()
+            size_gib = round(st.st_size / (1024**3), 1)
+            ino_key = (st.st_dev, st.st_ino)
+        except OSError:
+            return None
+        return {
+            "path": str(fp),
+            "name": fp.name,
+            "quant": str(pt.get("type") or detect_quant(fp, meta) or "PLE"),
+            "dims": pt.get("dims") or [],
+            "size_gib": size_gib,
+            "external": True,
+            "_ino": ino_key,
+        }
 
     for directory, files in sorted(dirs_ggufs.items()):
+        is_shared_engram_dir = directory.name.lower() in ("engram", "engrams", "ple")
+        for fp in files:
+            if SPLIT_SHARD_RE.search(fp.name):
+                continue
+            meta = get_gguf_meta_cached(fp, cache, cache_dirty)
+            if not meta:
+                continue
+            if classify_gguf(fp, meta) == "engram":
+                rec = make_engram_record(fp, meta)
+                if rec:
+                    if is_shared_engram_dir:
+                        shared_engrams.append(rec)
+                    else:
+                        dir_engrams.setdefault(directory, []).append(rec)
+
+    discovered: list[dict[str, Any]] = []
+    bin_caps_memo: dict[str, dict[str, bool]] = {}
+
+    for directory, files in sorted(dirs_ggufs.items()):
+        if directory.name.lower() in ("engram", "engrams", "ple"):
+            continue
+
         # Group split shards and inspect headers
         primary_entries: list[dict[str, Any]] = []
         mmprojs: list[Path] = []
         drafts: list[tuple[Path, dict[str, Any]]] = []
         loras: list[Path] = []
 
-        shard_groups: dict[str, list[tuple[int, Path]]] = {}
+        shard_groups: dict[str, list[tuple[int, int, Path]]] = {}
         standalone: list[Path] = []
 
         for fp in files:
@@ -473,33 +703,75 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             if m:
                 prefix = fp.name[: m.start()]
                 shard_idx = int(m.group(1))
-                shard_groups.setdefault(prefix, []).append((shard_idx, fp))
+                shard_cnt = int(m.group(2))
+                shard_groups.setdefault(prefix, []).append((shard_idx, shard_cnt, fp))
             else:
                 standalone.append(fp)
 
         # Process split shard groups (always primary models)
         for prefix, shard_list in sorted(shard_groups.items()):
             shard_list.sort(key=lambda x: x[0])
-            first_path = shard_list[0][1]
-            meta = get_gguf_meta_cached(first_path, cache, cache_dirty)
-            if not meta:
+            first_idx, expected_cnt, first_path = shard_list[0]
+            if first_idx != 1:
                 continue
-            total_bytes = sum(p.stat().st_size for _, p in shard_list if p.exists())
+            meta = get_gguf_meta_cached(first_path, cache, cache_dirty)
+            if not meta or not meta.get("general.architecture"):
+                continue
+
+            total_bytes = 0
+            dense_bytes = 0
+            moe_map: dict[int, int] = {}
+            bundled_ple_rec: dict[str, Any] | None = None
+            bundled_ple_tensor: dict[str, Any] | None = None
+
+            for s_idx, _s_cnt, sp in shard_list:
+                sz = sp.stat().st_size if sp.exists() else 0
+                total_bytes += sz
+                smeta = meta if sp == first_path else get_gguf_meta_cached(sp, cache, cache_dirty)
+                if not smeta:
+                    continue
+                pt = extract_ple_tensor(smeta)
+                if pt and sp != first_path and not smeta.get("general.architecture"):
+                    bundled_ple_tensor = pt
+                    bundled_ple_rec = {
+                        "path": "",
+                        "name": sp.name,
+                        "quant": str(pt.get("type") or "PLE"),
+                        "dims": pt.get("dims") or [],
+                        "size_gib": round(sz / (1024**3), 1),
+                        "external": False,
+                    }
+                else:
+                    dense_bytes += int(smeta.get("_dense_bytes") or 0)
+                    for lid, lbytes in smeta.get("_moe_layers") or []:
+                        moe_map[int(lid)] = moe_map.get(int(lid), 0) + int(lbytes)
+                    if pt:
+                        bundled_ple_tensor = pt
+
             primary_entries.append(
                 {
                     "path": first_path,
                     "stem": prefix,
                     "meta": meta,
                     "bytes": total_bytes,
+                    "dense_bytes": dense_bytes,
+                    "moe_layers": sorted(moe_map.items()),
+                    "bundled_ple": bundled_ple_rec,
+                    "bundled_ple_tensor": bundled_ple_tensor,
+                    "shards_missing": len(shard_list) < expected_cnt,
                 }
             )
 
-        # Process standalone .gguf files
+        # Process standalone .gguf / .gguf_file files
         for fp in standalone:
             meta = get_gguf_meta_cached(fp, cache, cache_dirty)
             if not meta:
                 continue
             kind = classify_gguf(fp, meta)
+            if kind == "engram":
+                continue
+            if fp.suffix.lower() == ".gguf_file":
+                continue
             if kind == "mmproj":
                 mmprojs.append(fp)
             elif kind == "lora":
@@ -507,12 +779,20 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             elif kind == "draft":
                 drafts.append((fp, meta))
             else:
+                if not meta.get("general.architecture"):
+                    continue
+                pt = extract_ple_tensor(meta)
                 primary_entries.append(
                     {
                         "path": fp,
                         "stem": fp.stem,
                         "meta": meta,
                         "bytes": fp.stat().st_size if fp.exists() else 0,
+                        "dense_bytes": int(meta.get("_dense_bytes") or 0),
+                        "moe_layers": [(int(lid), int(b)) for lid, b in (meta.get("_moe_layers") or [])],
+                        "bundled_ple": None,
+                        "bundled_ple_tensor": pt,
+                        "shards_missing": False,
                     }
                 )
 
@@ -521,11 +801,12 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
         mmproj_path = mmprojs[0] if (is_subfolder and mmprojs) else None
         draft_entry = drafts[0] if (is_subfolder and drafts) else None
         lora_paths = loras if is_subfolder else []
+        local_engrams = dir_engrams.get(directory, []) if is_subfolder else []
 
         for entry in primary_entries:
-            fp: Path = entry["path"]
-            stem: str = entry["stem"]
-            meta: dict[str, Any] = entry["meta"]
+            fp = entry["path"]
+            stem = entry["stem"]
+            meta = entry["meta"]
             model_id = slugify(stem)
 
             if any(pat in model_id or pat in str(fp).lower() for pat in ignore_patterns):
@@ -546,6 +827,61 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             short_name = str(override.get("short_name") or name.split()[0].split("-")[0])
             size_label = str(meta.get("general.size_label") or "")
 
+            binary = expand_path(str(override.get("binary") or default_binary))
+            bin_ok = bool(shutil.which(binary) or os.path.isfile(binary))
+            if binary not in bin_caps_memo:
+                bin_caps_memo[binary] = probe_binary_caps(binary, cache, cache_dirty) if bin_ok else {
+                    "ple": False,
+                    "moe_cache": False,
+                    "lazy_mode": False,
+                    "load_mode": False,
+                }
+            bin_caps = bin_caps_memo[binary]
+
+            # Resolve PLE / engram tables (bundled + compatible external sibling/shared files)
+            bundled_ple = entry["bundled_ple"]
+            expected_ple_dims = compute_expected_ple_dims(meta, entry["bundled_ple_tensor"])
+            has_ple = expected_ple_dims is not None or bundled_ple is not None
+
+            engrams: list[dict[str, Any]] = []
+            if bundled_ple:
+                engrams.append(
+                    {
+                        "path": "",
+                        "name": bundled_ple["name"],
+                        "quant": bundled_ple["quant"],
+                        "label": f"{bundled_ple['quant']} (bundled)",
+                        "size_gib": bundled_ple["size_gib"],
+                        "external": False,
+                    }
+                )
+            if has_ple and bin_caps.get("ple"):
+                seen_inos: set[tuple[int, int]] = set()
+                compat_ext: list[dict[str, Any]] = []
+                for cand in local_engrams + shared_engrams:
+                    ino = cand.get("_ino")
+                    if ino in seen_inos:
+                        continue
+                    if ple_dims_compatible(cand.get("dims") or [], expected_ple_dims):
+                        seen_inos.add(ino)
+                        compat_ext.append(cand)
+                compat_ext.sort(key=lambda e: (e["size_gib"], e["quant"], e["name"]))
+                q_counts: dict[str, int] = {}
+                for e in compat_ext:
+                    q_counts[e["quant"]] = q_counts.get(e["quant"], 0) + 1
+                for e in compat_ext:
+                    label = e["quant"] if q_counts[e["quant"]] == 1 else f"{e['quant']} ({e['name']})"
+                    engrams.append(
+                        {
+                            "path": e["path"],
+                            "name": e["name"],
+                            "quant": e["quant"],
+                            "label": label,
+                            "size_gib": e["size_gib"],
+                            "external": True,
+                        }
+                    )
+
             total_bytes = entry["bytes"]
             if mmproj_path and mmproj_path.exists():
                 total_bytes += mmproj_path.stat().st_size
@@ -560,6 +896,8 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                 caps.append("moe")
             if kv_arch["nextn_layers"] > 0:
                 caps.append("mtp")
+            if has_ple:
+                caps.append("engram")
             if draft_entry:
                 caps.append("dspark" if str(draft_entry[1].get("general.architecture") or "") == "dflash" else "draft")
             if lora_paths:
@@ -567,13 +905,17 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             if kv_arch["recurrent_layers"] > 0 or kv_arch["swa_layers"] > 0:
                 caps.append("hybrid")
 
-            binary = expand_path(str(override.get("binary") or default_binary))
-            bin_ok = bool(shutil.which(binary) or os.path.isfile(binary))
             missing: list[str] = []
             if not bin_ok:
                 missing.append("binary")
             if not fp.is_file():
                 missing.append("model")
+            if entry["shards_missing"]:
+                if has_ple and not bundled_ple:
+                    if not any(e["external"] for e in engrams):
+                        missing.append("engram")
+                else:
+                    missing.append("shards")
 
             sampling = {
                 "temp": meta.get("general.sampling.temp"),
@@ -593,6 +935,11 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "size_label": size_label,
                     "capabilities": caps,
                     "disk_gib": disk_gib,
+                    "dense_bytes": entry["dense_bytes"],
+                    "moe_layers": entry["moe_layers"],
+                    "has_ple": has_ple,
+                    "has_bundled_engram": bundled_ple is not None,
+                    "engrams": engrams,
                     "model_path": str(fp),
                     "mmproj_path": str(mmproj_path) if mmproj_path else "",
                     "draft_path": str(draft_entry[0]) if draft_entry else "",
@@ -605,6 +952,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "default_kv_quant": str(override.get("default_kv_quant") or default_kv),
                     "sampling": sampling,
                     "binary": binary,
+                    "bin_caps": bin_caps,
                     "host": str(override.get("host") or cfg["host"]),
                     "port": int(override.get("port") or cfg["port"]),
                     "env": override.get("env") if isinstance(override.get("env"), dict) else {},
@@ -661,11 +1009,26 @@ def get_model_settings(model: dict[str, Any], state: dict[str, Any]) -> dict[str
         valid_paths = [l["path"] for l in model["loras"]]
         lora_path = wanted if wanted in valid_paths else valid_paths[0]
 
+    engrams = model.get("engrams") or []
+    valid_engram_paths = [e["path"] for e in engrams]
+    saved_engram = saved.get("engram_path")
+    if isinstance(saved_engram, str) and saved_engram in valid_engram_paths:
+        engram_path = saved_engram
+    elif model.get("has_bundled_engram"):
+        engram_path = ""
+    elif engrams:
+        # Prefer highest-precision external engram when no bundled shard is present
+        ext_only = [e for e in engrams if e.get("external")]
+        engram_path = ext_only[-1]["path"] if ext_only else engrams[0]["path"]
+    else:
+        engram_path = ""
+
     return {
         "ctx": ctx,
         "kv_quant": kv_quant,
         "use_lora": use_lora,
         "lora_path": lora_path,
+        "engram_path": engram_path,
     }
 
 
@@ -675,11 +1038,91 @@ def estimate_kv_gib(kv_arch: dict[str, Any], ctx: int, kv_quant: str) -> float:
     return round(total_bytes / (1024**3), 2)
 
 
+def compute_moe_offload_plan(
+    model: dict[str, Any],
+    ctx: int,
+    kv_quant: str,
+    vram: dict[str, Any],
+    ram: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """For overflowing MoE models, compute exact -ncmoe, --moe-cache-mib, and --load-mode."""
+    moe_layers: list[tuple[int, int]] = model.get("moe_layers") or []
+    bin_caps = model.get("bin_caps") or {}
+    if not moe_layers or not bin_caps.get("moe_cache") or not vram.get("available"):
+        return None
+    total_gib = vram.get("total_gib")
+    used_gib = vram.get("used_gib")
+    if total_gib is None or total_gib <= 0:
+        return None
+    vram_free_gib = max(0.0, float(total_gib) - float(used_gib if used_gib is not None else 1.2))
+
+    kv_arch = model["kv_arch"]
+    dense_gib = float(model.get("dense_bytes") or 0) / (1024**3)
+    moe_total_gib = sum(b for _, b in moe_layers) / (1024**3)
+    kv_gib = estimate_kv_gib(kv_arch, ctx, kv_quant)
+    mtp_kv_gib = 0.16 if int(kv_arch.get("nextn_layers") or 0) > 0 else 0.0
+    recurrent_gib = 0.004 * int(kv_arch.get("recurrent_layers") or 0)
+    compute_gib = 0.85
+    margin_gib = 0.95
+
+    fixed_gib = dense_gib + kv_gib + mtp_kv_gib + recurrent_gib + compute_gib + margin_gib
+    if fixed_gib + moe_total_gib <= vram_free_gib:
+        return None  # Fits completely in VRAM; standard --fit on is optimal
+
+    moe_budget_gib = vram_free_gib - fixed_gib
+    if moe_budget_gib < 2.5:
+        return None  # Very tight VRAM; fall back to llama.cpp --fit
+
+    # Reserve ~35% of MoE VRAM budget for GPU hot-expert LRU cache (clamped 2048..6144 MiB)
+    raw_cache_mib = moe_budget_gib * 1024.0 * 0.35
+    max_cache_mib = min(6144.0, moe_budget_gib * 1024.0 * 0.50)
+    cache_mib = int(round(min(max_cache_mib, max(2048.0, raw_cache_mib)) / 256.0) * 256)
+    pinned_budget_bytes = int((moe_budget_gib * 1024.0 - cache_mib) * (1024**2))
+
+    # Walk MoE layers from back to front so tail layers (and any trailing MTP layer) stay pinned on GPU
+    pinned_bytes = 0
+    first_gpu_layer = moe_layers[-1][0] + 1
+    for lid, lbytes in reversed(moe_layers):
+        if pinned_bytes + lbytes <= pinned_budget_bytes:
+            pinned_bytes += lbytes
+            first_gpu_layer = lid
+        else:
+            break
+
+    # Give any leftover sub-layer VRAM headroom back to the GPU MoE LRU cache
+    leftover_mib = max(0.0, (pinned_budget_bytes - pinned_bytes) / (1024**2))
+    total_cache_mib = min(6144.0, cache_mib + leftover_mib)
+    cache_mib = max(2048, int(total_cache_mib // 256) * 256)
+
+    ncmoe = max(1, first_gpu_layer)
+    cpu_moe_gib = sum(lbytes for lid, lbytes in moe_layers if lid < ncmoe) / (1024**3)
+
+    # Pinned host DMA (--load-mode none -> Vulkan_Host) is fastest when CPU experts fit inside
+    # both GPU GTT (AMDGPU defaults to 50% of RAM) and available host RAM; otherwise use mmap
+    # (--load-mode auto -> CPU_Mapped) so Vulkan doesn't hit GTT OOM / ErrorDeviceLost.
+    gtt_total_gib = vram.get("gtt_total_gib")
+    gtt_ok = (gtt_total_gib is None) or (cpu_moe_gib <= float(gtt_total_gib) - 1.5)
+    ram_avail_gib = (ram or {}).get("avail_gib")
+    ram_total_gib = (ram or {}).get("total_gib")
+    ram_budget = ram_avail_gib if ram_avail_gib is not None else ((float(ram_total_gib) * 0.7) if ram_total_gib else None)
+    ram_ok = (ram_budget is None) or (cpu_moe_gib <= float(ram_budget) - 3.0)
+    load_mode = "none" if (gtt_ok and ram_ok) else "auto"
+
+    return {
+        "ncmoe": ncmoe,
+        "moe_cache_mib": cache_mib,
+        "load_mode": load_mode,
+        "cpu_moe_gib": round(cpu_moe_gib, 1),
+    }
+
+
 def build_command(
     cfg: dict[str, Any],
     model: dict[str, Any],
     mset: dict[str, Any],
-) -> tuple[list[str], dict[str, str]]:
+    vram: dict[str, Any] | None = None,
+    ram: dict[str, Any] | None = None,
+) -> tuple[list[str], dict[str, str], dict[str, Any] | None]:
     env = os.environ.copy()
     for k, v in (cfg.get("default_env") or {}).items():
         env[str(k)] = str(v)
@@ -689,6 +1132,7 @@ def build_command(
     ctx = int(mset["ctx"])
     kv = str(mset["kv_quant"])
     extra = [expand_path(str(x)) for x in (model.get("extra_args") or [])]
+    bin_caps = model.get("bin_caps") or {}
 
     def has_flag(*flags: str) -> bool:
         return any(f in extra for f in flags)
@@ -718,6 +1162,9 @@ def build_command(
         if not has_flag("--no-mmproj-offload"):
             cmd.append("--no-mmproj-offload")
 
+    if mset.get("engram_path") and bin_caps.get("ple") and not has_flag("--ple", "--shard"):
+        cmd.extend(["--ple", mset["engram_path"]])
+
     if mset.get("use_lora") and mset.get("lora_path") and not has_flag("--lora"):
         cmd.extend(["--lora", mset["lora_path"]])
 
@@ -733,10 +1180,34 @@ def build_command(
     elif model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
         cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"])
 
-    if model.get("use_fit", True) and not has_flag("-fit", "--fit"):
-        cmd.extend(["--fit", "on"])
-        if not has_flag("-fitt", "--fit-target"):
-            cmd.extend(["--fit-target", "1024"])
+    moe_plan: dict[str, Any] | None = None
+    manual_offload = has_flag("-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ot", "--override-tensor", "-fit", "--fit")
+    if model.get("use_fit", True) and not manual_offload and vram is not None:
+        moe_plan = compute_moe_offload_plan(model, ctx, kv, vram, ram)
+
+    if moe_plan is not None:
+        if not has_flag("-ngl", "--n-gpu-layers"):
+            cmd.extend(["-ngl", "99"])
+        cmd.extend(["-ncmoe", str(moe_plan["ncmoe"])])
+        if not has_flag("--moe-cache-mib"):
+            cmd.extend(["--moe-cache-mib", str(moe_plan["moe_cache_mib"])])
+        if not has_flag("--moe-cache-cpu-share"):
+            cmd.extend(["--moe-cache-cpu-share", "0.0"])
+        if bin_caps.get("load_mode") and not has_flag("-lm", "--load-mode"):
+            cmd.extend(["--load-mode", str(moe_plan["load_mode"])])
+        if model.get("has_ple"):
+            if bin_caps.get("lazy_mode") and not has_flag("-lzm", "--lazy-mode"):
+                cmd.extend(["--lazy-mode", "on"])
+            cmd.extend(["-ot", "per_layer_token_embd=CPU"])
+        if not has_flag("-ub", "--ubatch-size"):
+            cmd.extend(["-ub", "1024"])
+    else:
+        if model.get("has_ple") and bin_caps.get("lazy_mode") and not has_flag("-lzm", "--lazy-mode"):
+            cmd.extend(["--lazy-mode", "on"])
+        if model.get("use_fit", True) and not has_flag("-fit", "--fit"):
+            cmd.extend(["--fit", "on"])
+            if not has_flag("-fitt", "--fit-target"):
+                cmd.extend(["--fit-target", "1024"])
 
     # Apply GGUF-embedded sampling defaults if not overridden
     samp = model.get("sampling") or {}
@@ -756,7 +1227,7 @@ def build_command(
     if not has_flag("--port"):
         cmd.extend(["--port", str(model["port"])])
 
-    return cmd, env
+    return cmd, env, moe_plan
 
 
 # ─── Systemd, GPU, HTTP & Journald Telemetry ───────────────────────────────────
@@ -798,9 +1269,11 @@ def get_systemd_props() -> dict[str, str]:
 def get_vram_info() -> dict[str, Any]:
     best_total = 0
     best_used: int | None = None
+    best_gtt_total: int | None = None
     best_card = ""
     for total_path in sorted(glob.glob("/sys/class/drm/card*/device/mem_info_vram_total")):
         used_path = total_path.replace("mem_info_vram_total", "mem_info_vram_used")
+        gtt_path = total_path.replace("mem_info_vram_total", "mem_info_gtt_total")
         try:
             total = int(Path(total_path).read_text().strip())
             used = int(Path(used_path).read_text().strip())
@@ -810,14 +1283,36 @@ def get_vram_info() -> dict[str, Any]:
             best_total = total
             best_used = used
             best_card = Path(total_path).parts[4]
+            try:
+                best_gtt_total = int(Path(gtt_path).read_text().strip())
+            except (OSError, ValueError):
+                best_gtt_total = None
     if best_total <= 0 or best_used is None:
-        return {"available": False, "used_gib": None, "total_gib": None, "percent": 0, "card": ""}
+        return {"available": False, "used_gib": None, "total_gib": None, "gtt_total_gib": None, "percent": 0, "card": ""}
     return {
         "available": True,
         "used_gib": round(best_used / (1024**3), 1),
         "total_gib": round(best_total / (1024**3), 1),
+        "gtt_total_gib": round(best_gtt_total / (1024**3), 2) if best_gtt_total and best_gtt_total > 0 else None,
         "percent": max(0, min(100, round((best_used / best_total) * 100))),
         "card": best_card,
+    }
+
+
+def get_host_ram_info() -> dict[str, float | None]:
+    total_kib: int | None = None
+    avail_kib: int | None = None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                total_kib = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                avail_kib = int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return {
+        "total_gib": round(total_kib / (1024**2), 2) if total_kib else None,
+        "avail_gib": round(avail_kib / (1024**2), 2) if avail_kib else None,
     }
 
 
@@ -991,21 +1486,31 @@ def read_journal_telemetry(invocation_id: str, max_lines: int = 80) -> dict[str,
             info["live_decode_tps"] = None
             info["live_gen_tokens"] = None
 
-        if any(
+        specific_err = any(
+            tok in low
+            for tok in (
+                "not enough memory",
+                "out of memory",
+                "vk::",
+                "device lost",
+                "bind failed",
+                "address already in use",
+            )
+        )
+        generic_err = any(
             tok in low
             for tok in (
                 "error:",
                 "fatal",
                 "failed to",
-                "out of memory",
-                "vk::",
                 "missing ",
                 "cannot ",
-                "bind failed",
-                "address already in use",
             )
-        ):
-            if not low.startswith("warning:"):
+        )
+        if not low.startswith("warning:"):
+            if specific_err:
+                info["error"] = short
+            elif generic_err and not info["error"]:
                 info["error"] = short
 
     info["active_phase_hint"] = last_task_event
@@ -1057,6 +1562,7 @@ def serialize_models(models: list[dict[str, Any]], state: dict[str, Any]) -> lis
                 "available": m["available"],
                 "missing": m["missing"],
                 "loras": m["loras"],
+                "engrams": m["engrams"],
                 "ctx_steps": m["ctx_steps"],
                 "default_ctx": m["default_ctx"],
                 "kv_arch": kv,
@@ -1267,6 +1773,7 @@ def compute_status() -> dict[str, Any]:
             "kv_quant": selected_settings.get("kv_quant", "q8_0"),
             "use_lora": selected_settings.get("use_lora", False),
             "lora_path": selected_settings.get("lora_path", ""),
+            "engram_path": selected_settings.get("engram_path", ""),
         },
         "running": {
             "model_id": running_model_id if managed else (active_model_obj["id"] if active_model_obj else ""),
@@ -1322,6 +1829,7 @@ def apply_selection(
     ctx: int | None,
     kv_quant: str | None,
     use_lora: bool | None,
+    engram: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     cfg = load_config()
     vram = get_vram_info()
@@ -1346,6 +1854,30 @@ def apply_selection(
         cur["use_lora"] = bool(use_lora) and len(model["loras"]) > 0
         if cur["use_lora"] and not cur["lora_path"] and model["loras"]:
             cur["lora_path"] = model["loras"][0]["path"]
+    if engram is not None:
+        engrams = model.get("engrams") or []
+        req = engram.strip()
+        req_low = req.lower()
+        if req_low in ("", "bundled", "default"):
+            if model.get("has_bundled_engram"):
+                cur["engram_path"] = ""
+            else:
+                raise SystemExit(f"Model '{target_id}' has no bundled engram table")
+        else:
+            matched = None
+            for e in engrams:
+                if (
+                    e["path"] == req
+                    or e["name"].lower() == req_low
+                    or e["quant"].lower() == req_low
+                    or e["label"].lower() == req_low
+                ):
+                    matched = e
+                    break
+            if matched is None:
+                avail = ", ".join(e["quant"] for e in engrams) or "none"
+                raise SystemExit(f"Unknown engram '{req}' for '{target_id}' (available: {avail})")
+            cur["engram_path"] = matched["path"]
 
     state["model_settings"][target_id] = cur
     write_json_atomic(STATE_FILE, state)
@@ -1417,7 +1949,7 @@ def cmd_finish_switch(args: argparse.Namespace) -> int:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -1452,7 +1984,7 @@ def cmd_stop(_args: argparse.Namespace) -> int:
 
 
 def cmd_switch(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -1461,7 +1993,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -1470,20 +2002,21 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
 
 def cmd_select(args: argparse.Namespace) -> int:
-    apply_selection(args.model, args.ctx, args.kv, args.lora)
+    apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
     return 0
 
 
 def cmd_toggle(_args: argparse.Namespace) -> int:
     st = compute_status()
     if st["state"] in ("off", "failed", "stopping"):
-        return cmd_start(argparse.Namespace(model=None, ctx=None, kv=None, lora=None))
+        return cmd_start(argparse.Namespace(model=None, ctx=None, kv=None, lora=None, engram=None))
     return cmd_stop(argparse.Namespace())
 
 
 def cmd_serve(_args: argparse.Namespace) -> int:
     cfg = load_config()
     vram = get_vram_info()
+    ram = get_host_ram_info()
     models = discover_models(cfg, vram["total_gib"])
     models_by_id = {m["id"]: m for m in models}
     state = load_state(models)
@@ -1498,7 +2031,7 @@ def cmd_serve(_args: argparse.Namespace) -> int:
         return 1
 
     mset = get_model_settings(model, state)
-    cmd, env = build_command(cfg, model, mset)
+    cmd, env, moe_plan = build_command(cfg, model, mset, vram, ram)
 
     write_json_atomic(
         RUNNING_FILE,
@@ -1516,9 +2049,17 @@ def cmd_serve(_args: argparse.Namespace) -> int:
         },
     )
 
+    tags = [f"ctx={format_ctx_short(mset['ctx'])}", f"kv={mset['kv_quant']}"]
+    if moe_plan:
+        tags.append(f"ncmoe={moe_plan['ncmoe']}")
+        tags.append(f"moe_cache={moe_plan['moe_cache_mib']}M")
+        tags.append(f"load={moe_plan['load_mode']}")
+    if mset.get("engram_path"):
+        engram_match = next((e for e in model.get("engrams", []) if e["path"] == mset["engram_path"]), None)
+        tags.append(f"engram={engram_match['quant'] if engram_match else Path(mset['engram_path']).name}")
     print(
         f"local-llm-ctl: launching {model['name']} ({model['quant']}) "
-        f"[ctx={format_ctx_short(mset['ctx'])}, kv={mset['kv_quant']}] on http://{model['host']}:{model['port']}",
+        f"[{', '.join(tags)}] on http://{model['host']}:{model['port']}",
         flush=True,
     )
     os.execvpe(cmd[0], cmd, env)
@@ -1539,9 +2080,13 @@ def cmd_list(args: argparse.Namespace) -> int:
         s = m["settings"]
         kv = m["kv_arch"]
         kb_tok = (kv["kv_elems_per_tok"] * KV_BYTES_PER_ELEM[s["kv_quant"]]) / 1024.0
+        extra = ""
+        if m.get("engrams"):
+            active_e = next((e for e in m["engrams"] if e["path"] == s.get("engram_path", "")), m["engrams"][0])
+            extra = f", engram={active_e['quant']}"
         print(
             f"{mark} {m['id']} — {m['name']} ({m['quant']}) · {m['disk_gib']} GiB · {m['architecture']}"
-            f" | ctx={format_ctx_short(s['ctx'])} ({s['kv_quant']}, ~{m['kv_est_gib']:.2f} GiB KV, {kb_tok:.1f} KiB/tok)"
+            f" | ctx={format_ctx_short(s['ctx'])} ({s['kv_quant']}, ~{m['kv_est_gib']:.2f} GiB KV, {kb_tok:.1f} KiB/tok{extra})"
         )
     return 0
 
@@ -1580,6 +2125,7 @@ def main() -> int:
         p.add_argument("--ctx", type=int, default=None, help="Context length in tokens")
         p.add_argument("--kv", default=None, help="KV cache quant (q8_0|q4_0|f16)")
         p.add_argument("--lora", type=parse_bool_arg, default=None, help="Enable/disable companion LoRA (on|off)")
+        p.add_argument("--engram", default=None, help="Engram/PLE table (bundled|quant|path)")
 
     add_target_args(sub.add_parser("start", help="Start selected or specified model"))
     sub.add_parser("stop", help="Stop running server")
