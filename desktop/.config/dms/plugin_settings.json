@@ -10,5 +10,9 @@
   },
   "stackedClock": {
     "enabled": true
+  },
+  "localLlm": {
+    "enabled": true,
+    "toastMode": "errors"
   }
 }

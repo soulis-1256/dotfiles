@@ -1,0 +1,14 @@
+[Unit]
+Description=Local LLM Inference Server
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/local-llm-ctl serve
+KillSignal=SIGTERM
+SuccessExitStatus=SIGTERM 143
+TimeoutStopSec=15
+Restart=no
+
+[Install]
+WantedBy=graphical-session.target

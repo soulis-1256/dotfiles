@@ -1,0 +1,1630 @@
+#!/usr/bin/env python3
+"""Portable local LLM controller with GGUF auto-discovery and architecture KV math."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+SERVICE_NAME = "local-llm.service"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "local-llm"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+OVERRIDES_DIR = CONFIG_DIR / "overrides"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "local-llm"
+STATE_FILE = STATE_DIR / "state.json"
+RUNNING_FILE = STATE_DIR / "running.json"
+TRANSITION_FILE = STATE_DIR / "transition.json"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
+GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "models_dir": "~/models",
+    "host": "127.0.0.1",
+    "port": 8080,
+    "default_binary": "",
+    "default_env": {},
+    "default_kv_quant": "q8_0",
+    "ignore": [],
+}
+
+# Standard llama.cpp LLAMA_FTYPE_* mapping
+GGUF_FILE_TYPES: dict[int, str] = {
+    0: "F32",
+    1: "F16",
+    2: "Q4_0",
+    3: "Q4_1",
+    7: "Q8_0",
+    8: "Q5_0",
+    9: "Q5_1",
+    10: "Q2_K",
+    11: "Q3_K_S",
+    12: "Q3_K_M",
+    13: "Q3_K_L",
+    14: "Q4_K_S",
+    15: "Q4_K_M",
+    16: "Q5_K_S",
+    17: "Q5_K_M",
+    18: "Q6_K",
+    19: "IQ2_XXS",
+    20: "IQ2_XS",
+    21: "Q2_K_S",
+    22: "IQ3_XS",
+    23: "IQ3_XXS",
+    24: "IQ1_S",
+    25: "IQ4_NL",
+    26: "IQ3_S",
+    27: "IQ3_M",
+    28: "IQ2_S",
+    29: "IQ2_M",
+    30: "IQ4_XS",
+    31: "IQ1_M",
+    32: "BF16",
+    36: "TQ1_0",
+    37: "TQ2_0",
+    38: "MXFP4",
+}
+
+KV_BYTES_PER_ELEM: dict[str, float] = {
+    "f16": 2.0,
+    "q8_0": 34.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+}
+
+STANDARD_CTX_STEPS = [
+    4096,
+    8192,
+    16384,
+    24576,
+    32768,
+    49152,
+    65536,
+    81920,
+    98304,
+    131072,
+    196608,
+    262144,
+]
+
+SPLIT_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+QUANT_TAG_RE = re.compile(
+    r"(?:^|[-_.])((?:UD-)?(?:IQ[1-4]_[A-Z]+|Q[2-8]_[01K](?:_[A-Z]+)?|TQ[12]_0|MXFP4|BF16|F16|F32))(?:$|[-_.])",
+    re.IGNORECASE,
+)
+
+
+def expand_path(value: str) -> str:
+    if value.startswith("~/") or value == "~":
+        return str(Path(value).expanduser())
+    return value
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    tmp.replace(path)
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
+    return s or "model"
+
+
+def load_config() -> dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    raw = read_json(CONFIG_FILE, {})
+    if isinstance(raw, dict):
+        cfg.update(raw)
+        if isinstance(raw.get("default_env"), dict):
+            cfg["default_env"] = {str(k): str(v) for k, v in raw["default_env"].items()}
+        if isinstance(raw.get("ignore"), list):
+            cfg["ignore"] = [str(x) for x in raw["ignore"]]
+    return cfg
+
+
+def resolve_default_binary(cfg: dict[str, Any]) -> str:
+    explicit = str(cfg.get("default_binary") or "").strip()
+    if explicit:
+        return expand_path(explicit)
+    found = shutil.which("llama-server")
+    if found:
+        return found
+    local_bin = Path.home() / ".local" / "bin" / "llama-server"
+    if local_bin.is_file():
+        return str(local_bin)
+    return "llama-server"
+
+
+# ─── Fast Pure-Python GGUF Header Parser ───────────────────────────────────────
+
+GGUF_SCALAR_FMTS: dict[int, str] = {
+    0: "<B",
+    1: "<b",
+    2: "<H",
+    3: "<h",
+    4: "<I",
+    5: "<i",
+    6: "<f",
+    7: "<?",
+    10: "<Q",
+    11: "<q",
+    12: "<d",
+}
+
+KEEP_SUFFIXES = (
+    ".block_count",
+    ".context_length",
+    ".embedding_length",
+    ".expert_count",
+    ".expert_used_count",
+    ".full_attention_interval",
+    ".nextn_predict_layers",
+    ".attention.head_count",
+    ".attention.head_count_kv",
+    ".attention.key_length",
+    ".attention.value_length",
+    ".attention.key_length_swa",
+    ".attention.value_length_swa",
+    ".attention.sliding_window",
+    ".attention.sliding_window_pattern",
+    ".attention.recurrent_layers",
+)
+
+KEEP_GENERAL = {
+    "general.architecture",
+    "general.type",
+    "general.name",
+    "general.basename",
+    "general.size_label",
+    "general.file_type",
+    "general.sampling.temp",
+    "general.sampling.top_p",
+    "general.sampling.top_k",
+    "general.sampling.min_p",
+}
+
+
+def parse_gguf_header(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open("rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            ver = struct.unpack("<I", f.read(4))[0]
+            if ver < 2 or ver > 3:
+                return None
+            _n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+
+            def read_str() -> str:
+                n = struct.unpack("<Q", f.read(8))[0]
+                return f.read(n).decode("utf-8", errors="replace")
+
+            def skip_str() -> None:
+                n = struct.unpack("<Q", f.read(8))[0]
+                f.seek(n, 1)
+
+            def read_val(vtype: int, keep: bool) -> Any:
+                if vtype == 8:
+                    return read_str() if keep else (skip_str() or None)
+                if vtype == 9:
+                    etype, length = struct.unpack("<IQ", f.read(12))
+                    if not keep or length > 512:
+                        if etype == 8:
+                            for _ in range(length):
+                                skip_str()
+                        elif etype in GGUF_SCALAR_FMTS:
+                            f.seek(struct.calcsize(GGUF_SCALAR_FMTS[etype]) * length, 1)
+                        else:
+                            for _ in range(length):
+                                read_val(etype, False)
+                        return None
+                    return [read_val(etype, True) for _ in range(length)]
+                fmt = GGUF_SCALAR_FMTS.get(vtype)
+                if not fmt:
+                    raise ValueError(f"Unknown GGUF type {vtype}")
+                sz = struct.calcsize(fmt)
+                raw = f.read(sz)
+                if not keep:
+                    return None
+                return struct.unpack(fmt, raw)[0]
+
+            meta: dict[str, Any] = {}
+            for _ in range(n_kv):
+                key = read_str()
+                vtype = struct.unpack("<I", f.read(4))[0]
+                keep = key in KEEP_GENERAL or key.endswith(KEEP_SUFFIXES)
+                val = read_val(vtype, keep)
+                if keep and val is not None:
+                    meta[key] = val
+            return meta
+    except (OSError, struct.error, ValueError):
+        return None
+
+
+def load_gguf_cache() -> dict[str, Any]:
+    raw = read_json(GGUF_CACHE_FILE, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def get_gguf_meta_cached(path: Path, cache: dict[str, Any], dirty_flag: list[bool]) -> dict[str, Any] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = str(path)
+    entry = cache.get(key)
+    if (
+        isinstance(entry, dict)
+        and entry.get("mtime_ns") == st.st_mtime_ns
+        and entry.get("size") == st.st_size
+        and isinstance(entry.get("meta"), dict)
+    ):
+        return entry["meta"]
+    meta = parse_gguf_header(path)
+    if meta is not None:
+        cache[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "meta": meta}
+        dirty_flag[0] = True
+    return meta
+
+
+def classify_gguf(path: Path, meta: dict[str, Any]) -> str:
+    gtype = str(meta.get("general.type") or "").lower()
+    arch = str(meta.get("general.architecture") or "").lower()
+    low_name = path.name.lower()
+    if gtype == "mmproj" or arch == "clip" or low_name.startswith("mmproj"):
+        return "mmproj"
+    if gtype == "adapter" or "lora" in low_name:
+        return "lora"
+    if arch in ("dflash", "eagle") or low_name.startswith(("dspark", "draft-", "draft_")):
+        return "draft"
+    return "model"
+
+
+def detect_quant(path: Path, meta: dict[str, Any]) -> str:
+    m = QUANT_TAG_RE.search(path.stem)
+    if m:
+        return m.group(1).upper()
+    ft = meta.get("general.file_type")
+    if isinstance(ft, int) and ft in GGUF_FILE_TYPES:
+        return GGUF_FILE_TYPES[ft]
+    return ""
+
+
+def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
+    arch = str(meta.get("general.architecture") or "")
+    p = f"{arch}." if arch else ""
+
+    n_layer_raw = meta.get(f"{p}block_count")
+    n_layer = int(n_layer_raw) if isinstance(n_layer_raw, (int, float)) and n_layer_raw > 0 else 0
+    n_nextn = int(meta.get(f"{p}nextn_predict_layers") or 0)
+    eff_layers = max(1, n_layer - n_nextn) if n_layer > 0 else 0
+
+    head_count = meta.get(f"{p}attention.head_count")
+    head_kv = meta.get(f"{p}attention.head_count_kv")
+    embd = int(meta.get(f"{p}embedding_length") or 0)
+
+    def head_val(val: Any, idx: int, fallback: int) -> int:
+        if isinstance(val, list) and val:
+            return int(val[idx] if idx < len(val) else val[0])
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+        return fallback
+
+    h0 = head_val(head_count, 0, 1)
+    default_d = (embd // h0) if (embd > 0 and h0 > 0) else 128
+    d_k = int(meta.get(f"{p}attention.key_length") or default_d)
+    d_v = int(meta.get(f"{p}attention.value_length") or d_k)
+    d_k_swa = int(meta.get(f"{p}attention.key_length_swa") or d_k)
+    d_v_swa = int(meta.get(f"{p}attention.value_length_swa") or d_v)
+
+    recurrent = meta.get(f"{p}attention.recurrent_layers")
+    swa_pattern = meta.get(f"{p}attention.sliding_window_pattern")
+    swa_window = int(meta.get(f"{p}attention.sliding_window") or 0)
+    full_interval = meta.get(f"{p}full_attention_interval")
+
+    full_layers = 0
+    swa_layers = 0
+    recurrent_layers = 0
+    kv_elems_per_tok = 0
+    swa_fixed_elems = 0
+
+    for i in range(eff_layers):
+        n_kv_i = head_val(head_kv, i, head_val(head_count, i, 1))
+        if isinstance(recurrent, list) and i < len(recurrent) and bool(recurrent[i]):
+            recurrent_layers += 1
+        elif isinstance(swa_pattern, list) and i < len(swa_pattern) and bool(swa_pattern[i]):
+            swa_layers += 1
+            if swa_window > 0:
+                swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+        elif isinstance(full_interval, int) and full_interval > 1 and not isinstance(recurrent, list) and not isinstance(swa_pattern, list):
+            if (i + 1) % full_interval == 0:
+                full_layers += 1
+                kv_elems_per_tok += n_kv_i * (d_k + d_v)
+            else:
+                if swa_window > 0:
+                    swa_layers += 1
+                    swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+                else:
+                    recurrent_layers += 1
+        elif swa_window > 0 and not isinstance(swa_pattern, list):
+            swa_layers += 1
+            swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+        else:
+            full_layers += 1
+            kv_elems_per_tok += n_kv_i * (d_k + d_v)
+
+    n_ctx_train = int(meta.get(f"{p}context_length") or 32768)
+    expert_count = int(meta.get(f"{p}expert_count") or 0)
+    expert_used = int(meta.get(f"{p}expert_used_count") or 0)
+
+    return {
+        "architecture": arch,
+        "total_layers": eff_layers,
+        "full_attn_layers": full_layers,
+        "swa_layers": swa_layers,
+        "recurrent_layers": recurrent_layers,
+        "swa_window": swa_window,
+        "kv_elems_per_tok": kv_elems_per_tok,
+        "swa_fixed_elems": swa_fixed_elems,
+        "n_ctx_train": n_ctx_train,
+        "expert_count": expert_count,
+        "expert_used": expert_used,
+        "nextn_layers": n_nextn,
+    }
+
+
+def compute_ctx_steps_and_default(
+    kv_arch: dict[str, Any],
+    vram_total_gib: float | None,
+    default_kv_quant: str,
+) -> tuple[list[int], int]:
+    n_ctx_train = max(4096, int(kv_arch.get("n_ctx_train") or 32768))
+    elems_per_tok = int(kv_arch.get("kv_elems_per_tok") or 0)
+    b_q8 = KV_BYTES_PER_ELEM.get(default_kv_quant, KV_BYTES_PER_ELEM["q8_0"])
+
+    # Allow up to ~55% of total VRAM for KV cache at max slider position (or 8 GiB if GPU unknown)
+    max_kv_bytes = int(((vram_total_gib or 16.0) * 0.55) * (1024**3))
+    target_default_kv = int(((vram_total_gib or 16.0) * 0.10) * (1024**3))
+
+    steps: list[int] = []
+    for c in STANDARD_CTX_STEPS:
+        if c > n_ctx_train:
+            continue
+        if elems_per_tok > 0 and c > 8192 and (c * elems_per_tok * b_q8) > max_kv_bytes:
+            continue
+        steps.append(c)
+
+    if not steps:
+        steps = [min(4096, n_ctx_train)]
+
+    # Pick a balanced default context (~10% of GPU VRAM in KV cache, capped at 128K)
+    default_ctx = steps[0]
+    for c in steps:
+        if c > 131072:
+            break
+        if elems_per_tok <= 0 or (c * elems_per_tok * b_q8) <= target_default_kv:
+            default_ctx = c
+    return steps, default_ctx
+
+
+def load_override(model_id: str) -> dict[str, Any]:
+    if not OVERRIDES_DIR.is_dir():
+        return {}
+    raw = read_json(OVERRIDES_DIR / f"{model_id}.json", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[dict[str, Any]]:
+    models_root = Path(expand_path(str(cfg.get("models_dir") or "~/models")))
+    if not models_root.is_dir():
+        return []
+
+    ignore_patterns = [p.lower() for p in (cfg.get("ignore") or [])]
+    default_binary = resolve_default_binary(cfg)
+    default_kv = str(cfg.get("default_kv_quant") or "q8_0")
+    cache = load_gguf_cache()
+    cache_dirty = [False]
+
+    # Walk directories and group .gguf files per directory
+    dirs_ggufs: dict[Path, list[Path]] = {}
+    for dirpath, dirnames, filenames in os.walk(models_root, followlinks=True):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        ggufs = sorted(Path(dirpath) / f for f in filenames if f.lower().endswith(".gguf"))
+        if ggufs:
+            dirs_ggufs[Path(dirpath)] = ggufs
+
+    discovered: list[dict[str, Any]] = []
+
+    for directory, files in sorted(dirs_ggufs.items()):
+        # Group split shards and inspect headers
+        primary_entries: list[dict[str, Any]] = []
+        mmprojs: list[Path] = []
+        drafts: list[tuple[Path, dict[str, Any]]] = []
+        loras: list[Path] = []
+
+        shard_groups: dict[str, list[tuple[int, Path]]] = {}
+        standalone: list[Path] = []
+
+        for fp in files:
+            m = SPLIT_SHARD_RE.search(fp.name)
+            if m:
+                prefix = fp.name[: m.start()]
+                shard_idx = int(m.group(1))
+                shard_groups.setdefault(prefix, []).append((shard_idx, fp))
+            else:
+                standalone.append(fp)
+
+        # Process split shard groups (always primary models)
+        for prefix, shard_list in sorted(shard_groups.items()):
+            shard_list.sort(key=lambda x: x[0])
+            first_path = shard_list[0][1]
+            meta = get_gguf_meta_cached(first_path, cache, cache_dirty)
+            if not meta:
+                continue
+            total_bytes = sum(p.stat().st_size for _, p in shard_list if p.exists())
+            primary_entries.append(
+                {
+                    "path": first_path,
+                    "stem": prefix,
+                    "meta": meta,
+                    "bytes": total_bytes,
+                }
+            )
+
+        # Process standalone .gguf files
+        for fp in standalone:
+            meta = get_gguf_meta_cached(fp, cache, cache_dirty)
+            if not meta:
+                continue
+            kind = classify_gguf(fp, meta)
+            if kind == "mmproj":
+                mmprojs.append(fp)
+            elif kind == "lora":
+                loras.append(fp)
+            elif kind == "draft":
+                drafts.append((fp, meta))
+            else:
+                primary_entries.append(
+                    {
+                        "path": fp,
+                        "stem": fp.stem,
+                        "meta": meta,
+                        "bytes": fp.stat().st_size if fp.exists() else 0,
+                    }
+                )
+
+        # Attach sibling helpers only if this is a dedicated subfolder (not loose files in models_root)
+        is_subfolder = directory != models_root
+        mmproj_path = mmprojs[0] if (is_subfolder and mmprojs) else None
+        draft_entry = drafts[0] if (is_subfolder and drafts) else None
+        lora_paths = loras if is_subfolder else []
+
+        for entry in primary_entries:
+            fp: Path = entry["path"]
+            stem: str = entry["stem"]
+            meta: dict[str, Any] = entry["meta"]
+            model_id = slugify(stem)
+
+            if any(pat in model_id or pat in str(fp).lower() for pat in ignore_patterns):
+                continue
+
+            override = load_override(model_id)
+            kv_arch = compute_kv_architecture(meta)
+            ctx_steps, default_ctx = compute_ctx_steps_and_default(kv_arch, vram_total_gib, default_kv)
+
+            if isinstance(override.get("default_ctx"), int):
+                ov_ctx = override["default_ctx"]
+                if ov_ctx not in ctx_steps and ov_ctx <= kv_arch["n_ctx_train"]:
+                    ctx_steps = sorted(set(ctx_steps + [ov_ctx]))
+                default_ctx = ov_ctx
+
+            quant = str(override.get("quant") or detect_quant(fp, meta))
+            name = str(override.get("name") or meta.get("general.name") or stem)
+            short_name = str(override.get("short_name") or name.split()[0].split("-")[0])
+            size_label = str(meta.get("general.size_label") or "")
+
+            total_bytes = entry["bytes"]
+            if mmproj_path and mmproj_path.exists():
+                total_bytes += mmproj_path.stat().st_size
+            if draft_entry and draft_entry[0].exists():
+                total_bytes += draft_entry[0].stat().st_size
+            disk_gib = round(total_bytes / (1024**3), 1)
+
+            caps: list[str] = []
+            if mmproj_path:
+                caps.append("vision")
+            if kv_arch["expert_count"] > 0:
+                caps.append("moe")
+            if kv_arch["nextn_layers"] > 0:
+                caps.append("mtp")
+            if draft_entry:
+                caps.append("dspark" if str(draft_entry[1].get("general.architecture") or "") == "dflash" else "draft")
+            if lora_paths:
+                caps.append("lora")
+            if kv_arch["recurrent_layers"] > 0 or kv_arch["swa_layers"] > 0:
+                caps.append("hybrid")
+
+            binary = expand_path(str(override.get("binary") or default_binary))
+            bin_ok = bool(shutil.which(binary) or os.path.isfile(binary))
+            missing: list[str] = []
+            if not bin_ok:
+                missing.append("binary")
+            if not fp.is_file():
+                missing.append("model")
+
+            sampling = {
+                "temp": meta.get("general.sampling.temp"),
+                "top_p": meta.get("general.sampling.top_p"),
+                "top_k": meta.get("general.sampling.top_k"),
+                "min_p": meta.get("general.sampling.min_p"),
+            }
+
+            discovered.append(
+                {
+                    "id": model_id,
+                    "name": name,
+                    "short_name": short_name,
+                    "quant": quant,
+                    "alias": str(override.get("alias") or model_id),
+                    "architecture": kv_arch["architecture"],
+                    "size_label": size_label,
+                    "capabilities": caps,
+                    "disk_gib": disk_gib,
+                    "model_path": str(fp),
+                    "mmproj_path": str(mmproj_path) if mmproj_path else "",
+                    "draft_path": str(draft_entry[0]) if draft_entry else "",
+                    "draft_arch": str(draft_entry[1].get("general.architecture") or "") if draft_entry else "",
+                    "loras": [{"path": str(lp), "name": lp.name} for lp in lora_paths],
+                    "default_lora": bool(override.get("default_lora", len(lora_paths) > 0)),
+                    "kv_arch": kv_arch,
+                    "ctx_steps": ctx_steps,
+                    "default_ctx": default_ctx,
+                    "default_kv_quant": str(override.get("default_kv_quant") or default_kv),
+                    "sampling": sampling,
+                    "binary": binary,
+                    "host": str(override.get("host") or cfg["host"]),
+                    "port": int(override.get("port") or cfg["port"]),
+                    "env": override.get("env") if isinstance(override.get("env"), dict) else {},
+                    "extra_args": override.get("extra_args") if isinstance(override.get("extra_args"), list) else [],
+                    "use_fit": bool(override.get("use_fit", True)),
+                    "available": len(missing) == 0,
+                    "missing": missing,
+                }
+            )
+
+    if cache_dirty[0]:
+        write_json_atomic(GGUF_CACHE_FILE, cache)
+
+    discovered.sort(key=lambda m: (m["name"].lower(), m["quant"].lower(), m["id"]))
+    return discovered
+
+
+def load_state(models: list[dict[str, Any]]) -> dict[str, Any]:
+    state = read_json(STATE_FILE, {})
+    if not isinstance(state, dict):
+        state = {}
+    state.setdefault("model_settings", {})
+
+    model_ids = [m["id"] for m in models]
+    sel = state.get("selected_model", "")
+    if sel not in model_ids:
+        avail = [m["id"] for m in models if m["available"]]
+        sel = avail[0] if avail else (model_ids[0] if model_ids else "")
+    state["selected_model"] = sel
+    return state
+
+
+def get_model_settings(model: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    saved = state.get("model_settings", {}).get(model["id"], {})
+    if not isinstance(saved, dict):
+        saved = {}
+
+    steps = model["ctx_steps"]
+    ctx = saved.get("ctx", model["default_ctx"])
+    if not isinstance(ctx, int) or ctx < 1024:
+        ctx = model["default_ctx"]
+    if steps and ctx not in steps:
+        ctx = min(steps, key=lambda s: abs(s - ctx))
+
+    kv_quant = str(saved.get("kv_quant") or model["default_kv_quant"])
+    if kv_quant not in KV_BYTES_PER_ELEM:
+        kv_quant = "q8_0"
+
+    has_lora = len(model["loras"]) > 0
+    use_lora = bool(saved.get("use_lora", model["default_lora"])) if has_lora else False
+    lora_path = ""
+    if use_lora:
+        wanted = str(saved.get("lora_path") or "")
+        valid_paths = [l["path"] for l in model["loras"]]
+        lora_path = wanted if wanted in valid_paths else valid_paths[0]
+
+    return {
+        "ctx": ctx,
+        "kv_quant": kv_quant,
+        "use_lora": use_lora,
+        "lora_path": lora_path,
+    }
+
+
+def estimate_kv_gib(kv_arch: dict[str, Any], ctx: int, kv_quant: str) -> float:
+    b = KV_BYTES_PER_ELEM.get(kv_quant, KV_BYTES_PER_ELEM["q8_0"])
+    total_bytes = (ctx * int(kv_arch.get("kv_elems_per_tok") or 0) + int(kv_arch.get("swa_fixed_elems") or 0)) * b
+    return round(total_bytes / (1024**3), 2)
+
+
+def build_command(
+    cfg: dict[str, Any],
+    model: dict[str, Any],
+    mset: dict[str, Any],
+) -> tuple[list[str], dict[str, str]]:
+    env = os.environ.copy()
+    for k, v in (cfg.get("default_env") or {}).items():
+        env[str(k)] = str(v)
+    for k, v in (model.get("env") or {}).items():
+        env[str(k)] = str(v)
+
+    ctx = int(mset["ctx"])
+    kv = str(mset["kv_quant"])
+    extra = [expand_path(str(x)) for x in (model.get("extra_args") or [])]
+
+    def has_flag(*flags: str) -> bool:
+        return any(f in extra for f in flags)
+
+    cmd: list[str] = [
+        model["binary"],
+        "-m",
+        model["model_path"],
+        "--alias",
+        model["alias"],
+        "--jinja",
+        "-c",
+        str(ctx),
+        "-ctk",
+        kv,
+        "-ctv",
+        kv,
+    ]
+
+    if not has_flag("-fa", "--flash-attn"):
+        cmd.extend(["-fa", "on"])
+    if not has_flag("-np", "--parallel"):
+        cmd.extend(["-np", "1"])
+
+    if model.get("mmproj_path") and not has_flag("--mmproj"):
+        cmd.extend(["--mmproj", model["mmproj_path"]])
+        if not has_flag("--no-mmproj-offload"):
+            cmd.append("--no-mmproj-offload")
+
+    if mset.get("use_lora") and mset.get("lora_path") and not has_flag("--lora"):
+        cmd.extend(["--lora", mset["lora_path"]])
+
+    if model.get("draft_path") and not has_flag("-md", "--model-draft"):
+        cmd.extend(["-md", model["draft_path"]])
+        if not has_flag("-ctkd"):
+            cmd.extend(["-ctkd", kv])
+        if not has_flag("-ctvd"):
+            cmd.extend(["-ctvd", kv])
+        if not has_flag("--spec-type"):
+            spec_type = "draft-dspark" if model.get("draft_arch") == "dflash" else "draft-simple"
+            cmd.extend(["--spec-type", spec_type, "--spec-draft-n-max", "2"])
+    elif model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
+        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"])
+
+    if model.get("use_fit", True) and not has_flag("-fit", "--fit"):
+        cmd.extend(["--fit", "on"])
+        if not has_flag("-fitt", "--fit-target"):
+            cmd.extend(["--fit-target", "1024"])
+
+    # Apply GGUF-embedded sampling defaults if not overridden
+    samp = model.get("sampling") or {}
+    if samp.get("temp") is not None and not has_flag("--temp"):
+        cmd.extend(["--temp", f"{float(samp['temp']):g}"])
+    if samp.get("top_p") is not None and not has_flag("--top-p"):
+        cmd.extend(["--top-p", f"{float(samp['top_p']):.4g}"])
+    if samp.get("top_k") is not None and not has_flag("--top-k"):
+        cmd.extend(["--top-k", str(int(samp["top_k"]))])
+    if samp.get("min_p") is not None and not has_flag("--min-p"):
+        cmd.extend(["--min-p", f"{float(samp['min_p']):g}"])
+
+    cmd.extend(extra)
+
+    if not has_flag("--host"):
+        cmd.extend(["--host", str(model["host"])])
+    if not has_flag("--port"):
+        cmd.extend(["--port", str(model["port"])])
+
+    return cmd, env
+
+
+# ─── Systemd, GPU, HTTP & Journald Telemetry ───────────────────────────────────
+
+
+def run_cmd(args: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", str(exc)
+
+
+def get_systemd_props() -> dict[str, str]:
+    props = [
+        "ActiveState",
+        "SubState",
+        "MainPID",
+        "ActiveEnterTimestampUSec",
+        "MemoryCurrent",
+        "Result",
+        "ExecMainStatus",
+        "InvocationID",
+    ]
+    cmd = ["systemctl", "--user", "show", SERVICE_NAME]
+    for p in props:
+        cmd.extend(["-p", p])
+    rc, out, _ = run_cmd(cmd, timeout=2.0)
+    result: dict[str, str] = {}
+    if rc != 0:
+        return result
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            result[k] = v
+    return result
+
+
+def get_vram_info() -> dict[str, Any]:
+    best_total = 0
+    best_used: int | None = None
+    best_card = ""
+    for total_path in sorted(glob.glob("/sys/class/drm/card*/device/mem_info_vram_total")):
+        used_path = total_path.replace("mem_info_vram_total", "mem_info_vram_used")
+        try:
+            total = int(Path(total_path).read_text().strip())
+            used = int(Path(used_path).read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if total > best_total:
+            best_total = total
+            best_used = used
+            best_card = Path(total_path).parts[4]
+    if best_total <= 0 or best_used is None:
+        return {"available": False, "used_gib": None, "total_gib": None, "percent": 0, "card": ""}
+    return {
+        "available": True,
+        "used_gib": round(best_used / (1024**3), 1),
+        "total_gib": round(best_total / (1024**3), 1),
+        "percent": max(0, min(100, round((best_used / best_total) * 100))),
+        "card": best_card,
+    }
+
+
+def tcp_port_open(host: str, port: int, timeout: float = 0.08) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def http_get_json(url: str, timeout: float = 0.4) -> tuple[int, Any]:
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            try:
+                return resp.status, json.loads(body)
+            except json.JSONDecodeError:
+                return resp.status, body
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            return exc.code, json.loads(body)
+        except json.JSONDecodeError:
+            return exc.code, body
+    except (OSError, urllib.error.URLError):
+        return 0, None
+
+
+def find_port_pids(port: int) -> list[int]:
+    pids: list[int] = []
+    rc, out, _ = run_cmd(["pgrep", "-a", "-f", "llama-server"], timeout=1.5)
+    if rc != 0:
+        return pids
+    port_pat = re.compile(rf"(?:--port(?:=|\s+)){port}(?:\s|$)")
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        pid_str, cmdline = parts
+        if port_pat.search(cmdline):
+            try:
+                pid = int(pid_str)
+                if pid != os.getpid():
+                    pids.append(pid)
+            except ValueError:
+                pass
+    return pids
+
+
+def read_journal_telemetry(invocation_id: str, max_lines: int = 80) -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "stage": "",
+        "prefill_progress": None,
+        "prefill_tokens": None,
+        "prefill_tps": None,
+        "live_decode_tps": None,
+        "live_gen_tokens": None,
+        "last_prompt_tps": None,
+        "last_prompt_tokens": None,
+        "last_eval_tps": None,
+        "last_eval_tokens": None,
+        "draft_acceptance": None,
+        "draft_mean_len": None,
+        "error": "",
+        "recent_logs": [],
+        "active_phase_hint": "",
+    }
+    if not invocation_id:
+        return info
+
+    cmd = [
+        "journalctl",
+        "--user",
+        f"_SYSTEMD_INVOCATION_ID={invocation_id}",
+        "-n",
+        str(max_lines),
+        "--no-pager",
+        "-o",
+        "cat",
+    ]
+    rc, out, _ = run_cmd(cmd, timeout=1.5)
+    if rc != 0 or not out:
+        return info
+
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    clean_logs: list[str] = []
+    last_task_event = ""
+
+    re_prefill = re.compile(
+        r"prompt processing,\s+n_tokens\s*=\s*(\d+),\s+progress\s*=\s*([0-9.]+),\s+t\s*=\s*[0-9.]+\s*s\s*/\s*([0-9.]+)\s+tokens per second"
+    )
+    re_live_gen = re.compile(
+        r"n_gen\s*=\s*(\d+),\s+tg\s*=\s*([0-9.]+)\s*t/s(?:,\s+tg_3s\s*=\s*([0-9.]+)\s*t/s)?"
+    )
+    re_prompt_eval = re.compile(
+        r"prompt eval time\s*=\s*[0-9.]+\s*ms\s*/\s*(\d+)\s*tokens.*?([0-9.]+)\s*tokens per second"
+    )
+    re_eval = re.compile(
+        r"(?<!prompt )eval time\s*=\s*[0-9.]+\s*ms\s*/\s*(\d+)\s*tokens.*?([0-9.]+)\s*tokens per second"
+    )
+    re_draft = re.compile(r"draft acceptance\s*=\s*([0-9.]+).*?mean len\s*=\s*([0-9.]+)")
+
+    for line in lines:
+        short = re.sub(r"^\d+\.\d+\.\d+\.\d+\s+[IWE]\s+\w+\s+[\w_]+:\s*", "", line)
+        if not short.startswith("WARNING: radv"):
+            clean_logs.append(short)
+
+        low = line.lower()
+        if "initializing ..." in low:
+            info["stage"] = "Initializing server…"
+        elif "load_model: loading model" in low:
+            info["stage"] = "Loading weights…"
+        elif "llama threadpool init" in low:
+            info["stage"] = "Weights loaded…"
+        elif "creating mtp draft" in low or ("draft" in low and "loading" in low):
+            info["stage"] = "Loading draft model…"
+        elif "loaded multimodal model" in low or ("mmproj" in low and "loading" in low):
+            info["stage"] = "Loading vision projector…"
+        elif "lora" in low and ("load" in low or "appl" in low):
+            info["stage"] = "Applying LoRA adapter…"
+        elif "n_ctx_slot" in low:
+            info["stage"] = "Allocating KV cache…"
+        elif "server_run_i: model loaded" in low:
+            info["stage"] = "Model loaded"
+        elif "listening on http://" in low:
+            info["stage"] = "Listening"
+
+        m = re_prefill.search(line)
+        if m:
+            info["prefill_tokens"] = int(m.group(1))
+            info["prefill_progress"] = min(1.0, max(0.0, float(m.group(2))))
+            info["prefill_tps"] = round(float(m.group(3)), 1)
+            last_task_event = "prefilling"
+            continue
+
+        m = re_live_gen.search(line)
+        if m:
+            info["live_gen_tokens"] = int(m.group(1))
+            info["live_decode_tps"] = round(float(m.group(3) or m.group(2)), 1)
+            last_task_event = "generating"
+            continue
+
+        m = re_prompt_eval.search(line)
+        if m:
+            info["last_prompt_tokens"] = int(m.group(1))
+            info["last_prompt_tps"] = round(float(m.group(2)), 1)
+            continue
+
+        m = re_eval.search(line)
+        if m:
+            info["last_eval_tokens"] = int(m.group(1))
+            info["last_eval_tps"] = round(float(m.group(2)), 1)
+            continue
+
+        m = re_draft.search(line)
+        if m:
+            info["draft_acceptance"] = round(float(m.group(1)) * 100, 1)
+            info["draft_mean_len"] = round(float(m.group(2)), 2)
+            continue
+
+        if "launch_slot_:" in line or "processing task" in low:
+            last_task_event = "prefilling"
+            info["prefill_progress"] = 0.0
+            info["live_decode_tps"] = None
+            info["live_gen_tokens"] = 0
+        elif "stop processing" in low or "release:" in line:
+            last_task_event = "idle"
+            info["prefill_progress"] = None
+            info["live_decode_tps"] = None
+            info["live_gen_tokens"] = None
+
+        if any(
+            tok in low
+            for tok in (
+                "error:",
+                "fatal",
+                "failed to",
+                "out of memory",
+                "vk::",
+                "missing ",
+                "cannot ",
+                "bind failed",
+                "address already in use",
+            )
+        ):
+            if not low.startswith("warning:"):
+                info["error"] = short
+
+    info["active_phase_hint"] = last_task_event
+    info["recent_logs"] = clean_logs[-12:]
+    return info
+
+
+def get_active_transition() -> dict[str, Any] | None:
+    data = read_json(TRANSITION_FILE)
+    if not isinstance(data, dict):
+        return None
+    if time.time() - float(data.get("started_at", 0)) > 60:
+        clear_transition()
+        return None
+    return data
+
+
+def clear_transition() -> None:
+    try:
+        TRANSITION_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def format_ctx_short(ctx: int) -> str:
+    if ctx >= 1024 and ctx % 1024 == 0:
+        return f"{ctx // 1024}K"
+    if ctx >= 1000:
+        return f"{ctx / 1024:.1f}K"
+    return str(ctx)
+
+
+def serialize_models(models: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for m in models:
+        mset = get_model_settings(m, state)
+        kv = m["kv_arch"]
+        out.append(
+            {
+                "id": m["id"],
+                "name": m["name"],
+                "short_name": m["short_name"],
+                "quant": m["quant"],
+                "alias": m["alias"],
+                "architecture": m["architecture"],
+                "size_label": m["size_label"],
+                "capabilities": m["capabilities"],
+                "disk_gib": m["disk_gib"],
+                "available": m["available"],
+                "missing": m["missing"],
+                "loras": m["loras"],
+                "ctx_steps": m["ctx_steps"],
+                "default_ctx": m["default_ctx"],
+                "kv_arch": kv,
+                "settings": mset,
+                "kv_est_gib": estimate_kv_gib(kv, mset["ctx"], mset["kv_quant"]),
+            }
+        )
+    return out
+
+
+def compute_status() -> dict[str, Any]:
+    cfg = load_config()
+    vram = get_vram_info()
+    models = discover_models(cfg, vram["total_gib"])
+    models_by_id = {m["id"]: m for m in models}
+    state = load_state(models)
+
+    selected_id = state["selected_model"]
+    selected_model = models_by_id.get(selected_id)
+    selected_settings = get_model_settings(selected_model, state) if selected_model else {}
+
+    sd = get_systemd_props()
+    active_state = sd.get("ActiveState", "inactive")
+    sub_state = sd.get("SubState", "dead")
+    sd_result = sd.get("Result", "success")
+    inv_id = sd.get("InvocationID", "")
+    main_pid = int(sd.get("MainPID", "0") or "0")
+
+    mem_cur_raw = sd.get("MemoryCurrent", "")
+    ram_gib: float | None = None
+    if mem_cur_raw.isdigit():
+        mem_bytes = int(mem_cur_raw)
+        if 0 < mem_bytes < (1 << 60):
+            ram_gib = round(mem_bytes / (1024**3), 1)
+
+    uptime_sec = 0
+    enter_usec = sd.get("ActiveEnterTimestampUSec", "")
+    if active_state == "active" and enter_usec.isdigit() and int(enter_usec) > 0:
+        uptime_sec = max(0, int(time.time() - int(enter_usec) / 1_000_000))
+
+    running_meta = (
+        read_json(RUNNING_FILE, {})
+        if active_state in ("activating", "active", "deactivating", "failed")
+        else {}
+    )
+    if not isinstance(running_meta, dict):
+        running_meta = {}
+
+    managed = active_state in ("activating", "active", "deactivating")
+    running_model_id = running_meta.get("model_id", "") if managed else ""
+    running_settings = running_meta.get("settings", {}) if managed and isinstance(running_meta.get("settings"), dict) else {}
+
+    host = str(running_meta.get("host") or (selected_model["host"] if selected_model else cfg["host"]))
+    port = int(running_meta.get("port") or (selected_model["port"] if selected_model else cfg["port"]))
+    base_url = f"http://{host}:{port}"
+
+    transition = get_active_transition()
+
+    http_code = 0
+    port_open = tcp_port_open(host, port)
+    if port_open or active_state in ("activating", "active"):
+        http_code, _ = http_get_json(f"{base_url}/health", timeout=0.35)
+
+    if transition:
+        t_action = transition.get("action")
+        prev_inv = transition.get("prev_invocation_id", "")
+        if t_action in ("switching", "restarting"):
+            if transition.get("restarted") and inv_id and inv_id != prev_inv:
+                if active_state in ("activating", "active", "failed"):
+                    clear_transition()
+                    transition = None
+        elif t_action == "stopping" and active_state in ("inactive", "failed") and not port_open:
+            clear_transition()
+            transition = None
+
+    external = (not managed) and (http_code in (200, 503) or port_open)
+    external_alias = ""
+    if external and http_code == 200:
+        m_code, m_data = http_get_json(f"{base_url}/v1/models", timeout=0.35)
+        if m_code == 200 and isinstance(m_data, dict):
+            data_list = m_data.get("data") or m_data.get("models") or []
+            if data_list and isinstance(data_list[0], dict):
+                external_alias = str(data_list[0].get("id") or data_list[0].get("name") or "")
+
+    journal = (
+        read_journal_telemetry(inv_id)
+        if active_state in ("activating", "active", "deactivating", "failed") and inv_id
+        else {
+            "stage": "",
+            "prefill_progress": None,
+            "prefill_tokens": None,
+            "prefill_tps": None,
+            "live_decode_tps": None,
+            "live_gen_tokens": None,
+            "last_prompt_tps": None,
+            "last_prompt_tokens": None,
+            "last_eval_tps": None,
+            "last_eval_tokens": None,
+            "draft_acceptance": None,
+            "draft_mean_len": None,
+            "error": "",
+            "recent_logs": [],
+            "active_phase_hint": "",
+        }
+    )
+
+    slot_info: dict[str, Any] = {
+        "n_ctx": None,
+        "is_processing": False,
+        "cached_tokens": 0,
+        "n_decoded": 0,
+        "speculative": False,
+    }
+    if http_code == 200:
+        s_code, s_data = http_get_json(f"{base_url}/slots", timeout=0.35)
+        if s_code == 200 and isinstance(s_data, list) and s_data and isinstance(s_data[0], dict):
+            s0 = s_data[0]
+            slot_info["n_ctx"] = s0.get("n_ctx")
+            slot_info["is_processing"] = bool(s0.get("is_processing", False))
+            slot_info["cached_tokens"] = max(
+                int(s0.get("n_prompt_tokens_cache") or 0),
+                int(s0.get("n_prompt_tokens") or 0),
+            )
+            slot_info["speculative"] = bool(s0.get("speculative", False))
+            next_tok = s0.get("next_token")
+            if isinstance(next_tok, list) and next_tok and isinstance(next_tok[0], dict):
+                slot_info["n_decoded"] = int(next_tok[0].get("n_decoded") or 0)
+
+    state_str = "off"
+    stage = ""
+    error_msg = ""
+
+    if transition and transition.get("action") in ("switching", "restarting"):
+        state_str = "switching"
+        t_model = models_by_id.get(transition.get("target_model", ""))
+        t_name = t_model["short_name"] if t_model else transition.get("target_model", "")
+        stage = f"Restarting {t_name}…" if transition.get("action") == "restarting" else f"Switching to {t_name}…"
+    elif active_state == "deactivating" or (transition and transition.get("action") == "stopping"):
+        state_str = "stopping"
+        stage = "Releasing VRAM…"
+    elif http_code == 200:
+        if slot_info["is_processing"]:
+            if slot_info["n_decoded"] > 0 or journal["active_phase_hint"] == "generating":
+                state_str = "generating"
+                stage = "Generating tokens"
+            else:
+                state_str = "prefilling"
+                stage = "Processing prompt"
+        else:
+            state_str = "ready"
+            stage = "Idle · accepting requests"
+    elif active_state in ("activating", "active") or http_code == 503 or external:
+        state_str = "loading"
+        stage = journal["stage"] or "Loading model…"
+    elif active_state == "failed" or (
+        sd_result not in ("", "success")
+        and active_state == "inactive"
+        and int(sd.get("ExecMainStatus", "0") or "0") != 0
+    ):
+        state_str = "failed"
+        error_msg = journal["error"] or f"Service exited with status {sd.get('ExecMainStatus', '?')} ({sd_result})"
+        stage = "Failed"
+    else:
+        state_str = "off"
+        stage = "Stopped"
+
+    active_model_obj = models_by_id.get(running_model_id) if managed else None
+    if not active_model_obj and external and external_alias:
+        active_model_obj = next((m for m in models if m["alias"] == external_alias), None)
+
+    config_dirty = False
+    if managed and state_str in ("ready", "loading", "prefilling", "generating"):
+        if running_model_id != selected_id or running_settings != selected_settings:
+            config_dirty = True
+
+    active_ctx = int(running_settings.get("ctx") or 0) if managed else int(selected_settings.get("ctx") or 0)
+    ctx_total = slot_info["n_ctx"] or (active_ctx if active_ctx > 0 else None)
+    ctx_used = slot_info["cached_tokens"]
+    if state_str == "prefilling" and journal["prefill_tokens"]:
+        ctx_used = max(ctx_used, journal["prefill_tokens"])
+    ctx_pct = max(0, min(100, round((ctx_used / ctx_total) * 100))) if ctx_total and ctx_used else 0
+
+    run_ctx_short = format_ctx_short(int(ctx_total)) if ctx_total else ""
+    sel_ctx_short = format_ctx_short(int(selected_settings["ctx"])) if selected_settings.get("ctx") else ""
+
+    return {
+        "state": state_str,
+        "stage": stage,
+        "managed": managed,
+        "external": external,
+        "config_dirty": config_dirty,
+        "endpoint": f"{base_url}/v1",
+        "base_url": base_url,
+        "host": host,
+        "port": port,
+        "pid": main_pid if managed else 0,
+        "uptime_sec": uptime_sec,
+        "systemd": {
+            "active_state": active_state,
+            "sub_state": sub_state,
+            "result": sd_result,
+            "invocation_id": inv_id,
+        },
+        "selected": {
+            "model_id": selected_id,
+            "ctx": selected_settings.get("ctx", 0),
+            "ctx_short": sel_ctx_short,
+            "kv_quant": selected_settings.get("kv_quant", "q8_0"),
+            "use_lora": selected_settings.get("use_lora", False),
+            "lora_path": selected_settings.get("lora_path", ""),
+        },
+        "running": {
+            "model_id": running_model_id if managed else (active_model_obj["id"] if active_model_obj else ""),
+            "name": (
+                active_model_obj["name"]
+                if active_model_obj
+                else (external_alias or (selected_model["name"] if selected_model else "Local LLM"))
+            ),
+            "short_name": (
+                active_model_obj["short_name"]
+                if active_model_obj
+                else (external_alias or (selected_model["short_name"] if selected_model else "LLM"))
+            ),
+            "quant": (
+                active_model_obj["quant"]
+                if active_model_obj
+                else (selected_model["quant"] if selected_model else "")
+            ),
+            "alias": active_model_obj["alias"] if active_model_obj else external_alias,
+            "ctx": int(ctx_total) if ctx_total else 0,
+            "ctx_short": run_ctx_short,
+            "kv_quant": running_settings.get("kv_quant", "") if managed else "",
+        },
+        "telemetry": {
+            "vram": vram,
+            "ram_gib": ram_gib,
+            "ctx_total": ctx_total,
+            "ctx_used": ctx_used,
+            "ctx_percent": ctx_pct,
+            "is_processing": slot_info["is_processing"],
+            "prefill_progress": journal["prefill_progress"],
+            "prefill_tokens": journal["prefill_tokens"],
+            "prefill_tps": journal["prefill_tps"],
+            "live_decode_tps": journal["live_decode_tps"],
+            "live_gen_tokens": journal["live_gen_tokens"] if journal["live_gen_tokens"] is not None else slot_info["n_decoded"],
+            "last_prompt_tps": journal["last_prompt_tps"],
+            "last_eval_tps": journal["last_eval_tps"],
+            "draft_acceptance": journal["draft_acceptance"],
+            "draft_mean_len": journal["draft_mean_len"],
+            "speculative": slot_info["speculative"],
+        },
+        "error": error_msg,
+        "recent_logs": journal["recent_logs"],
+        "models": serialize_models(models, state),
+    }
+
+
+# ─── Commands ──────────────────────────────────────────────────────────────────
+
+
+def apply_selection(
+    model_id: str | None,
+    ctx: int | None,
+    kv_quant: str | None,
+    use_lora: bool | None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    cfg = load_config()
+    vram = get_vram_info()
+    models = discover_models(cfg, vram["total_gib"])
+    models_by_id = {m["id"]: m for m in models}
+    state = load_state(models)
+
+    target_id = model_id or state["selected_model"]
+    if target_id not in models_by_id:
+        raise SystemExit(f"Unknown model id: '{target_id}'")
+    model = models_by_id[target_id]
+    state["selected_model"] = target_id
+
+    cur = get_model_settings(model, state)
+    if ctx is not None:
+        cur["ctx"] = max(1024, min(int(ctx), int(model["kv_arch"]["n_ctx_train"])))
+    if kv_quant is not None:
+        if kv_quant not in KV_BYTES_PER_ELEM:
+            raise SystemExit(f"Unsupported kv_quant '{kv_quant}' (use f16|q8_0|q4_0)")
+        cur["kv_quant"] = kv_quant
+    if use_lora is not None:
+        cur["use_lora"] = bool(use_lora) and len(model["loras"]) > 0
+        if cur["use_lora"] and not cur["lora_path"] and model["loras"]:
+            cur["lora_path"] = model["loras"][0]["path"]
+
+    state["model_settings"][target_id] = cur
+    write_json_atomic(STATE_FILE, state)
+    return cfg, model, state
+
+
+def stop_external_servers(port: int, exclude_pids: set[int] | None = None) -> None:
+    skip = exclude_pids or set()
+    for pid in find_port_pids(port):
+        if pid in skip:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def spawn_detached_switch(action: str, model_id: str) -> None:
+    prev_inv = get_systemd_props().get("InvocationID", "")
+    write_json_atomic(
+        TRANSITION_FILE,
+        {
+            "action": action,
+            "target_model": model_id,
+            "prev_invocation_id": prev_inv,
+            "started_at": time.time(),
+            "restarted": False,
+        },
+    )
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_finish-switch", action, model_id, prev_inv],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def cmd_finish_switch(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    running = read_json(RUNNING_FILE, {})
+    port = int(running.get("port") or cfg["port"]) if isinstance(running, dict) else int(cfg["port"])
+
+    run_cmd(["systemctl", "--user", "stop", SERVICE_NAME], timeout=20.0)
+    stop_external_servers(port)
+
+    deadline = time.time() + 10.0
+    while time.time() < deadline and tcp_port_open(str(cfg["host"]), port, timeout=0.1):
+        time.sleep(0.2)
+
+    cur_transition = read_json(TRANSITION_FILE)
+    if isinstance(cur_transition, dict) and cur_transition.get("action") == "stopping":
+        return 0
+
+    run_cmd(["systemctl", "--user", "reset-failed", SERVICE_NAME], timeout=2.0)
+    run_cmd(["systemctl", "--user", "start", "--no-block", SERVICE_NAME], timeout=3.0)
+
+    write_json_atomic(
+        TRANSITION_FILE,
+        {
+            "action": args.action,
+            "target_model": args.model,
+            "prev_invocation_id": args.prev_inv,
+            "started_at": time.time(),
+            "restarted": True,
+        },
+    )
+    return 0
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    if not model["available"]:
+        print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
+        return 1
+    sd = get_systemd_props()
+    if sd.get("ActiveState") in ("activating", "active") or tcp_port_open(str(model["host"]), int(model["port"]), timeout=0.08):
+        spawn_detached_switch("switching", model["id"])
+        return 0
+    clear_transition()
+    run_cmd(["systemctl", "--user", "reset-failed", SERVICE_NAME], timeout=2.0)
+    rc, _, err = run_cmd(["systemctl", "--user", "start", "--no-block", SERVICE_NAME], timeout=3.0)
+    if rc != 0:
+        print(err.strip() or "Failed to start service", file=sys.stderr)
+        return rc
+    return 0
+
+
+def cmd_stop(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    running = read_json(RUNNING_FILE, {})
+    port = int(running.get("port") or cfg["port"]) if isinstance(running, dict) else int(cfg["port"])
+    sd = get_systemd_props()
+    active_state = sd.get("ActiveState", "inactive")
+    main_pid = int(sd.get("MainPID", "0") or "0")
+
+    write_json_atomic(TRANSITION_FILE, {"action": "stopping", "started_at": time.time()})
+    if active_state in ("activating", "active", "deactivating"):
+        run_cmd(["systemctl", "--user", "stop", "--no-block", SERVICE_NAME], timeout=3.0)
+        stop_external_servers(port, exclude_pids={main_pid} if main_pid > 0 else None)
+    else:
+        stop_external_servers(port)
+    return 0
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    if not model["available"]:
+        print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
+        return 1
+    spawn_detached_switch("switching", model["id"])
+    return 0
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora)
+    if not model["available"]:
+        print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
+        return 1
+    spawn_detached_switch("restarting", model["id"])
+    return 0
+
+
+def cmd_select(args: argparse.Namespace) -> int:
+    apply_selection(args.model, args.ctx, args.kv, args.lora)
+    return 0
+
+
+def cmd_toggle(_args: argparse.Namespace) -> int:
+    st = compute_status()
+    if st["state"] in ("off", "failed", "stopping"):
+        return cmd_start(argparse.Namespace(model=None, ctx=None, kv=None, lora=None))
+    return cmd_stop(argparse.Namespace())
+
+
+def cmd_serve(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    vram = get_vram_info()
+    models = discover_models(cfg, vram["total_gib"])
+    models_by_id = {m["id"]: m for m in models}
+    state = load_state(models)
+
+    model_id = os.environ.get("LOCAL_LLM_MODEL") or state["selected_model"]
+    model = models_by_id.get(model_id)
+    if not model:
+        print(f"ERROR: No GGUF models found in {expand_path(str(cfg['models_dir']))}", file=sys.stderr)
+        return 1
+    if not model["available"]:
+        print(f"ERROR: Model '{model['id']}' missing {', '.join(model['missing'])}", file=sys.stderr)
+        return 1
+
+    mset = get_model_settings(model, state)
+    cmd, env = build_command(cfg, model, mset)
+
+    write_json_atomic(
+        RUNNING_FILE,
+        {
+            "model_id": model["id"],
+            "name": model["name"],
+            "quant": model["quant"],
+            "alias": model["alias"],
+            "settings": mset,
+            "host": model["host"],
+            "port": model["port"],
+            "started_at": time.time(),
+            "invocation_id": os.environ.get("INVOCATION_ID", ""),
+            "command": cmd,
+        },
+    )
+
+    print(
+        f"local-llm-ctl: launching {model['name']} ({model['quant']}) "
+        f"[ctx={format_ctx_short(mset['ctx'])}, kv={mset['kv_quant']}] on http://{model['host']}:{model['port']}",
+        flush=True,
+    )
+    os.execvpe(cmd[0], cmd, env)
+    return 1
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    vram = get_vram_info()
+    models = discover_models(cfg, vram["total_gib"])
+    state = load_state(models)
+    catalog = serialize_models(models, state)
+    if args.json:
+        print(json.dumps({"selected_model": state["selected_model"], "models": catalog}, indent=2))
+        return 0
+    for m in catalog:
+        mark = "*" if m["id"] == state["selected_model"] else " "
+        s = m["settings"]
+        kv = m["kv_arch"]
+        kb_tok = (kv["kv_elems_per_tok"] * KV_BYTES_PER_ELEM[s["kv_quant"]]) / 1024.0
+        print(
+            f"{mark} {m['id']} — {m['name']} ({m['quant']}) · {m['disk_gib']} GiB · {m['architecture']}"
+            f" | ctx={format_ctx_short(s['ctx'])} ({s['kv_quant']}, ~{m['kv_est_gib']:.2f} GiB KV, {kb_tok:.1f} KiB/tok)"
+        )
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    cmd = ["journalctl", "--user", "-u", SERVICE_NAME, "-n", str(args.lines), "--no-pager"]
+    if args.follow:
+        cmd.append("-f")
+    os.execvp(cmd[0], cmd)
+    return 0
+
+
+def parse_bool_arg(v: str) -> bool:
+    if v.lower() in ("1", "true", "on", "yes"):
+        return True
+    if v.lower() in ("0", "false", "off", "no"):
+        return False
+    raise argparse.ArgumentTypeError(f"Expected on/off, got '{v}'")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="local-llm-ctl", description="Portable Local LLM Controller")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_status = sub.add_parser("status", help="Emit live JSON status and telemetry")
+    p_status.add_argument("--pretty", action="store_true")
+
+    p_list = sub.add_parser("list", help="List discovered GGUF models")
+    p_list.add_argument("--json", action="store_true")
+
+    def add_target_args(p: argparse.ArgumentParser, required_model: bool = False) -> None:
+        if required_model:
+            p.add_argument("model", help="Model id")
+        else:
+            p.add_argument("model", nargs="?", default=None, help="Optional model id")
+        p.add_argument("--ctx", type=int, default=None, help="Context length in tokens")
+        p.add_argument("--kv", default=None, help="KV cache quant (q8_0|q4_0|f16)")
+        p.add_argument("--lora", type=parse_bool_arg, default=None, help="Enable/disable companion LoRA (on|off)")
+
+    add_target_args(sub.add_parser("start", help="Start selected or specified model"))
+    sub.add_parser("stop", help="Stop running server")
+    add_target_args(sub.add_parser("restart", help="Restart with current or updated settings"))
+    add_target_args(sub.add_parser("switch", help="Switch to another model"), required_model=True)
+    add_target_args(sub.add_parser("select", help="Select model/context/kv/lora without restarting"))
+    sub.add_parser("toggle", help="Toggle server on/off")
+    sub.add_parser("serve", help="Exec llama-server (used by systemd)")
+
+    p_logs = sub.add_parser("logs", help="View systemd logs")
+    p_logs.add_argument("-n", "--lines", type=int, default=60)
+    p_logs.add_argument("-f", "--follow", action="store_true")
+
+    p_finish = sub.add_parser("_finish-switch", help=argparse.SUPPRESS)
+    p_finish.add_argument("action")
+    p_finish.add_argument("model")
+    p_finish.add_argument("prev_inv", nargs="?", default="")
+
+    args = parser.parse_args()
+    if args.cmd == "status":
+        data = compute_status()
+        print(json.dumps(data, indent=2) if args.pretty else json.dumps(data, separators=(",", ":")))
+        return 0
+    if args.cmd == "list":
+        return cmd_list(args)
+    if args.cmd == "start":
+        return cmd_start(args)
+    if args.cmd == "stop":
+        return cmd_stop(args)
+    if args.cmd == "restart":
+        return cmd_restart(args)
+    if args.cmd == "switch":
+        return cmd_switch(args)
+    if args.cmd == "select":
+        return cmd_select(args)
+    if args.cmd == "toggle":
+        return cmd_toggle(args)
+    if args.cmd == "serve":
+        return cmd_serve(args)
+    if args.cmd == "logs":
+        return cmd_logs(args)
+    if args.cmd == "_finish-switch":
+        return cmd_finish_switch(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

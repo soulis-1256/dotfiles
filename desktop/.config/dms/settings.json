@@ -93,7 +93,7 @@
       "w": 1,
       "h": 1,
       "col": 0,
-      "row": 6,
+      "row": 7,
       "small": true
     },
     {
@@ -102,7 +102,7 @@
       "w": 1,
       "h": 1,
       "col": 1,
-      "row": 6,
+      "row": 7,
       "small": true
     },
     {
@@ -123,13 +123,21 @@
       "mountPath": "/"
     },
     {
+      "id": "plugin_localLlm",
+      "enabled": true,
+      "w": 8,
+      "h": 1,
+      "col": 0,
+      "row": 6
+    },
+    {
       "id": "runningApps",
       "enabled": true,
       "w": 5,
       "h": 1,
       "small": true,
       "col": 2,
-      "row": 6
+      "row": 7
     },
     {
       "id": "edit",
@@ -138,7 +146,7 @@
       "h": 1,
       "small": true,
       "col": 7,
-      "row": 6
+      "row": 7
     },
     {
       "id": "builtin_tailscale",
@@ -317,6 +325,10 @@
             "us": "ENG",
             "gr": "ΕΛ"
           }
+        },
+        {
+          "id": "localLlm",
+          "enabled": true
         },
         {
           "id": "controlCenterButton",
