@@ -1824,6 +1824,167 @@ def compute_status() -> dict[str, Any]:
 # ─── Commands ──────────────────────────────────────────────────────────────────
 
 
+def sync_pi_models(
+    cfg: dict[str, Any],
+    models: list[dict[str, Any]],
+    state: dict[str, Any],
+    active_model_id: str | None = None,
+) -> None:
+    """Keep ~/.pi/agent/models.json (and defaultModel in settings.json) synced with local-llm."""
+    try:
+        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
+        models_file = pi_dir / "models.json"
+        if not models_file.is_file():
+            return
+        raw = read_json(models_file)
+        if not isinstance(raw, dict):
+            return
+        providers = raw.get("providers")
+        if not isinstance(providers, dict):
+            return
+
+        host = str(cfg.get("host") or "127.0.0.1")
+        port = int(cfg.get("port") or 8080)
+        expected_url = f"http://{host}:{port}/v1"
+
+        provider_name = ""
+        if isinstance(providers.get("local"), dict):
+            provider_name = "local"
+        else:
+            for pname, pdata in providers.items():
+                if isinstance(pdata, dict) and str(pdata.get("baseUrl") or "").rstrip("/") == expected_url:
+                    provider_name = str(pname)
+                    break
+        if not provider_name:
+            return
+
+        provider = providers[provider_name]
+        existing_entries = provider.get("models")
+        if not isinstance(existing_entries, list):
+            existing_entries = []
+            provider["models"] = existing_entries
+
+        selected_id = active_model_id or str(state.get("selected_model") or "")
+        avail_models = [m for m in models if m.get("available")] or models
+
+        def match_existing_index(m: dict[str, Any]) -> int | None:
+            mid = str(m["id"]).lower()
+            mslug = slugify(str(m["name"]))
+            best_idx: int | None = None
+            best_len = -1
+            for idx, entry in enumerate(existing_entries):
+                if not isinstance(entry, dict):
+                    continue
+                eid = str(entry.get("id") or "").lower()
+                if not eid:
+                    continue
+                if eid == mid or eid == mslug or mid.startswith(eid + "-") or mslug.startswith(eid + "-"):
+                    if len(eid) > best_len:
+                        best_idx = idx
+                        best_len = len(eid)
+            return best_idx
+
+        # Group discovered models into existing entries (or new family slugs) to avoid per-quant duplication
+        existing_groups: dict[int, list[dict[str, Any]]] = {}
+        unmatched_groups: dict[str, list[dict[str, Any]]] = {}
+        for m in avail_models:
+            idx = match_existing_index(m)
+            if idx is not None:
+                existing_groups.setdefault(idx, []).append(m)
+            else:
+                fam = slugify(str(m["name"]))
+                unmatched_groups.setdefault(fam, []).append(m)
+
+        def pick_rep(group: list[dict[str, Any]]) -> dict[str, Any]:
+            for m in group:
+                if m["id"] == selected_id:
+                    return m
+            return group[0]
+
+        def format_display_name(m: dict[str, Any], mset: dict[str, Any]) -> str:
+            parts: list[str] = []
+            if m.get("quant"):
+                parts.append(str(m["quant"]))
+            parts.append(format_ctx_short(int(mset["ctx"])))
+            if mset.get("use_lora"):
+                parts.append("LoRA")
+            engrams = m.get("engrams") or []
+            if engrams:
+                active_e = next((e for e in engrams if e["path"] == mset.get("engram_path", "")), engrams[0])
+                if active_e and active_e.get("quant"):
+                    parts.append(str(active_e["quant"]))
+            return f"{m['name']} ({', '.join(parts)})" if parts else str(m["name"])
+
+        changed = False
+        if str(provider.get("baseUrl") or "").rstrip("/") != expected_url:
+            provider["baseUrl"] = expected_url
+            changed = True
+
+        active_pi_model_id = ""
+
+        for idx, group in existing_groups.items():
+            rep = pick_rep(group)
+            mset = get_model_settings(rep, state)
+            entry = existing_entries[idx]
+            ctx = int(mset["ctx"])
+            max_toks = min(65536, max(4096, ctx // 2))
+            new_name = format_display_name(rep, mset)
+            new_input = ["text", "image"] if rep.get("mmproj_path") else ["text"]
+
+            if entry.get("name") != new_name:
+                entry["name"] = new_name
+                changed = True
+            if entry.get("contextWindow") != ctx:
+                entry["contextWindow"] = ctx
+                changed = True
+            if entry.get("maxTokens") != max_toks:
+                entry["maxTokens"] = max_toks
+                changed = True
+            if entry.get("input") != new_input:
+                entry["input"] = new_input
+                changed = True
+            if rep["id"] == selected_id:
+                active_pi_model_id = str(entry.get("id") or "")
+
+        for fam, group in sorted(unmatched_groups.items()):
+            rep = pick_rep(group)
+            mset = get_model_settings(rep, state)
+            ctx = int(mset["ctx"])
+            max_toks = min(65536, max(4096, ctx // 2))
+            existing_entries.append(
+                {
+                    "id": fam,
+                    "name": format_display_name(rep, mset),
+                    "reasoning": True,
+                    "input": ["text", "image"] if rep.get("mmproj_path") else ["text"],
+                    "contextWindow": ctx,
+                    "maxTokens": max_toks,
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    "compat": {"supportsStore": False, "maxTokensField": "max_tokens"},
+                }
+            )
+            changed = True
+            if rep["id"] == selected_id:
+                active_pi_model_id = fam
+
+        if changed:
+            write_json_atomic(models_file, raw)
+
+        # Keep defaultModel in ~/.pi/agent/settings.json synced when defaultProvider is this local provider
+        settings_file = pi_dir / "settings.json"
+        if active_pi_model_id and settings_file.is_file():
+            sdata = read_json(settings_file)
+            if (
+                isinstance(sdata, dict)
+                and sdata.get("defaultProvider") == provider_name
+                and sdata.get("defaultModel") != active_pi_model_id
+            ):
+                sdata["defaultModel"] = active_pi_model_id
+                write_json_atomic(settings_file, sdata)
+    except Exception:
+        pass
+
+
 def apply_selection(
     model_id: str | None,
     ctx: int | None,
@@ -1881,6 +2042,7 @@ def apply_selection(
 
     state["model_settings"][target_id] = cur
     write_json_atomic(STATE_FILE, state)
+    sync_pi_models(cfg, models, state, active_model_id=target_id)
     return cfg, model, state
 
 
@@ -2031,6 +2193,7 @@ def cmd_serve(_args: argparse.Namespace) -> int:
         return 1
 
     mset = get_model_settings(model, state)
+    sync_pi_models(cfg, models, state, active_model_id=model["id"])
     cmd, env, moe_plan = build_command(cfg, model, mset, vram, ram)
 
     write_json_atomic(
