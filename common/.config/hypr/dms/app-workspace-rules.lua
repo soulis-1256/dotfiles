@@ -48,18 +48,21 @@ hl.window_rule({
 	no_initial_focus = true,
 })
 
--- Games on workspace 9. Map-time workspace/monitor pins do not stick
--- if the client later fullscreen-outputs onto another monitor.
+-- Games on workspace 9 (silent so they do not steal focus or switch workspaces).
+-- Map-time workspace/monitor pins do not stick if the client later
+-- fullscreen-outputs onto another monitor.
 hl.window_rule({
 	match = { class = "^(steam_app_.*|.*\\.exe.*)$" },
 	immediate = true,
-	workspace = "9",
+	workspace = "9 silent",
+	no_initial_focus = true,
 	suppress_event = "fullscreenoutput",
 })
 
 -- Fortnite (Epic Games Launcher / Proton — XWayland or native WineWayland) on workspace 9
 hl.window_rule({
 	match = { class = "^(steam_proton|fortniteclient-win64-shipping\\.exe)$", title = "^(Fortnite.*)$" },
-	workspace = "9",
+	workspace = "9 silent",
+	no_initial_focus = true,
 	suppress_event = "fullscreenoutput",
 })
