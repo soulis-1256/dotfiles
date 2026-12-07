@@ -63,6 +63,8 @@ hl.config({
 		numlock_by_default = true,
 		-- Click to activate (Win11). Hovering a float must not yank focus.
 		follow_mouse = 2,
+		-- Allow clicking windows behind floating scratchpads (e.g. Spotify).
+		special_fallthrough = true,
 		float_switch_override_focus = 0,
 		mouse_refocus = false,
 		accel_profile = "flat",
@@ -394,8 +396,7 @@ local function sync_fullscreen_resize_on_border(w)
 end
 
 -- Fortnite focus hook:
--- 1. Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
--- 2. Tuck away the Spotify scratchpad if Fortnite regains focus on its monitor.
+-- Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
 local function is_fortnite(w)
 	if not w then
 		return false
@@ -414,18 +415,6 @@ local function sync_fortnite_state(w)
 		hl.dispatch(hl.dsp.submap("fortnite"))
 	elseif not want and cur_submap == "fortnite" then
 		hl.dispatch(hl.dsp.submap("reset"))
-	end
-
-	if want and w then
-		-- If Fortnite regains focus while the Spotify scratchpad is still open
-		-- on Fortnite's monitor (e.g. clicking back into the game), tuck it away.
-		local m = w.monitor
-		local sw = m and m.active_special_workspace
-		if sw and sw.name == "special:spotify" then
-			pcall(function()
-				hl.dispatch(hl.dsp.workspace.toggle_special("spotify"))
-			end)
-		end
 	end
 end
 

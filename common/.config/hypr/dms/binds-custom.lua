@@ -229,7 +229,58 @@ hl.on("input.keyboard.key", function(keycode, _time_ms, state)
 	end
 end)
 
+local spotify_transitioning = false
+local spotify_swallow_active = false
+local saved_swallow_focus_click = false
+
+-- Only swallow focus-changing clicks while the Spotify scratchpad is visible,
+-- so clicking outside Spotify closes it without firing a click into the
+-- background window (game, browser, Discord). Defer restoring the option by
+-- 1 tick so Hyprland finishes processMouseDownNormal with swallowing enabled.
+local function sync_spotify_swallow_click()
+	local is_open = special_workspace_monitor("special:spotify") ~= nil
+	if is_open and not spotify_swallow_active then
+		local cur = hl.get_config("input:swallow_focus_click")
+		saved_swallow_focus_click = (cur == true or cur == 1)
+		hl.config({ input = { swallow_focus_click = true } })
+		spotify_swallow_active = true
+	elseif not is_open and spotify_swallow_active then
+		hl.timer(function()
+			if not special_workspace_monitor("special:spotify") and spotify_swallow_active then
+				hl.config({ input = { swallow_focus_click = saved_swallow_focus_click } })
+				spotify_swallow_active = false
+			end
+		end, { timeout = 1, type = "oneshot" })
+	end
+end
+
+local function close_spotify_scratchpad(open_mon, keep_window)
+	if not open_mon then
+		return
+	end
+	spotify_transitioning = true
+	pcall(function()
+		open_mon:set_special_workspace(nil)
+	end)
+	if special_workspace_monitor("special:spotify") then
+		if not open_mon.focused then
+			pcall(function()
+				hl.dispatch(hl.dsp.focus({ monitor = open_mon.name }))
+			end)
+		end
+		hl.dispatch(hl.dsp.workspace.toggle_special("spotify"))
+		if keep_window and not is_spotify(keep_window) then
+			pcall(function()
+				hl.dispatch(hl.dsp.focus({ window = keep_window }))
+			end)
+		end
+	end
+	spotify_transitioning = false
+	sync_spotify_swallow_click()
+end
+
 local function open_spotify_scratchpad(sp)
+	spotify_transitioning = true
 	if sp then
 		if not (sp.workspace and sp.workspace.name == "special:spotify") then
 			pcall(function()
@@ -263,7 +314,12 @@ local function open_spotify_scratchpad(sp)
 			move_cursor_to_monitor(target_mon)
 		end
 	end
+	spotify_transitioning = false
+	sync_spotify_swallow_click()
 end
+
+hl.on("workspace.special_active", sync_spotify_swallow_click)
+sync_spotify_swallow_click()
 
 local spotify_open_deadline = 0
 
@@ -285,12 +341,7 @@ local function toggle_spotify()
 	local open_mon = special_workspace_monitor("special:spotify")
 	local sp = find_spotify()
 	if open_mon and sp then
-		if not open_mon.focused then
-			pcall(function()
-				hl.dispatch(hl.dsp.focus({ monitor = open_mon.name }))
-			end)
-		end
-		hl.dispatch(hl.dsp.workspace.toggle_special("spotify"))
+		close_spotify_scratchpad(open_mon)
 		return
 	end
 
@@ -300,6 +351,50 @@ local function toggle_spotify()
 	end
 
 	launch_or_raise_spotify()
+end
+
+-- Auto-dismiss the Spotify scratchpad when a window outside it takes focus
+-- (works seamlessly with input:special_fallthrough = true + follow_mouse = 2).
+hl.on("window.active", function(w)
+	if spotify_transitioning or not w or is_spotify(w) then
+		return
+	end
+	if w.workspace and w.workspace.name == "special:spotify" then
+		return
+	end
+	local open_mon = special_workspace_monitor("special:spotify")
+	if open_mon then
+		close_spotify_scratchpad(open_mon, w)
+	end
+end)
+
+-- Keep special:spotify strictly Spotify-only: if any other app spawns while
+-- the scratchpad is open, move it to the monitor's regular workspace and close
+-- the scratchpad so it never gets trapped or breaks special_fallthrough.
+local function evict_from_spotify_scratchpad(w)
+	if not w or is_spotify(w) then
+		return
+	end
+	local cls = w.class or w.initial_class or ""
+	if cls == "" then
+		return
+	end
+	if not (w.workspace and w.workspace.name == "special:spotify") then
+		return
+	end
+	local open_mon = special_workspace_monitor("special:spotify") or w.monitor or focused_monitor()
+	local target_ws = open_mon and open_mon.active_workspace
+	if not target_ws then
+		return
+	end
+	spotify_transitioning = true
+	pcall(function()
+		hl.dispatch(hl.dsp.window.move({ workspace = tostring(target_ws.id), window = w }))
+	end)
+	close_spotify_scratchpad(open_mon, w)
+	pcall(function()
+		hl.dispatch(hl.dsp.focus({ window = w }))
+	end)
 end
 
 -- Exposed for external callers via `hyprctl eval` (DMS tray click, spotify-open .desktop wrapper)
@@ -318,8 +413,14 @@ local function maybe_open_new_spotify(w)
 	end
 end
 
-hl.on("window.open", maybe_open_new_spotify)
-hl.on("window.class", maybe_open_new_spotify)
+hl.on("window.open", function(w)
+	maybe_open_new_spotify(w)
+	evict_from_spotify_scratchpad(w)
+end)
+hl.on("window.class", function(w)
+	maybe_open_new_spotify(w)
+	evict_from_spotify_scratchpad(w)
+end)
 
 local function focus_discord()
 	hl.dispatch(hl.dsp.focus({ workspace = "10" }))
@@ -426,6 +527,48 @@ local function bind_spotify_volume()
 end
 
 bind_spotify_volume()
+
+-- Context-aware Super+~ (grave/asciitilde): toggle the Control Center whenever
+-- the active workspace holds a real-fullscreen app (even if it hasn't grabbed
+-- focus yet or Spotify is open over it); otherwise open Ghostty as usual.
+local function is_real_fullscreen(w)
+	if not w then
+		return false
+	end
+	local fs = w.fullscreen
+	return fs == 2 or fs == 3 or fs == true
+end
+
+local function active_workspace_has_fullscreen()
+	local active = hl.get_active_window()
+	if is_real_fullscreen(active) then
+		return true
+	end
+	local mon = focused_monitor()
+	local ws = mon and mon.active_workspace
+	if not ws then
+		return false
+	end
+	for _, w in ipairs(hl.get_windows() or {}) do
+		if w.workspace and w.workspace.id == ws.id and is_real_fullscreen(w) then
+			return true
+		end
+	end
+	return false
+end
+
+local function super_tilde_action()
+	if active_workspace_has_fullscreen() then
+		hl.exec_cmd("dms ipc call control-center toggle")
+	else
+		hl.exec_cmd("ghostty")
+	end
+end
+
+hl.unbind("SUPER + grave")
+hl.unbind("SUPER + asciitilde")
+hl.bind("SUPER + grave", super_tilde_action, { description = "Terminal (or Control Center over fullscreen)" })
+hl.bind("SUPER + asciitilde", super_tilde_action, { description = "Terminal (or Control Center over fullscreen)" })
 
 -- Whitelisted keybinds active while Fortnite is focused (entered/exited
 -- automatically by the Fortnite focus hook in hyprland.lua). Everything else
