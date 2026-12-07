@@ -1,0 +1,44 @@
+--- a/Modules/DBar/Widgets/KeyboardLayoutName.qml
++++ b/Modules/DBar/Widgets/KeyboardLayoutName.qml
+@@ -67,8 +67,11 @@
+                 }
+ 
+                 NumericText {
++                    isMonospace: false
+                     text: root.verticalLabel(root.currentLayout)
+                     reserveText: root.widestLabel(root._allVerticalLabels, labelMetrics)
++                    width: Math.ceil(Math.max(implicitWidth, reservedWidth))
++                    horizontalAlignment: Text.AlignHCenter
+                     font.pixelSize: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
+                     color: root.contentColor
+                     anchors.horizontalCenter: parent.horizontalCenter
+@@ -92,8 +95,11 @@
+                 NumericText {
+                     id: horizontalLabel
+ 
++                    isMonospace: false
+                     text: root.displayLabel(root.currentLayout)
+                     reserveText: root.widestLabel(root._allLayoutLabels, labelMetrics)
++                    width: Math.ceil(Math.max(implicitWidth, reservedWidth))
++                    horizontalAlignment: Text.AlignHCenter
+                     font.pixelSize: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
+                     color: root.contentColor
+                     anchors.verticalCenter: parent.verticalCenter
+@@ -102,16 +108,5 @@
+         }
+     }
+ 
+-    MouseArea {
+-        z: 1
+-        x: -root.leftMargin
+-        y: -root.topMargin
+-        width: root.width + root.leftMargin + root.rightMargin
+-        height: root.height + root.topMargin + root.bottomMargin
+-        cursorShape: Qt.PointingHandCursor
+-        onPressed: mouse => {
+-            root.triggerRipple(this, mouse.x, mouse.y);
+-        }
+-        onClicked: KeyboardLayoutService.cycle()
+-    }
++    // Click-to-cycle disabled (Super+Space only)
+ }

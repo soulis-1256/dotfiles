@@ -358,25 +358,44 @@ hl.bind("switch:off:Lid Switch", function()
 	end, { timeout = 500, type = "oneshot" })
 end, { locked = true, description = "Wake laptop screen on lid open" })
 
+-- Work around Hyprland 0.57.x pointer-constraint bugs (Hyprland #16614):
+-- - mouseMoveUnified caches m_lastCursorPosFloored before pointer constraints
+--   warp m_pointerPos back, stranding the cursor 1px across a monitor seam.
+-- - processMouseDownNormal checks general:resize_on_border BEFORE !isConstrained(),
+--   so clicking at the seam starts a border resize on the adjacent monitor and
+--   steals focus out of the game.
+-- Paired with the isConstrained() guard in plugins/hyprbars/barDeco.cpp,
+-- disabling general:resize_on_border while any real-fullscreen window is focused
+-- protects every fullscreen game while keeping border resize active on desktop
+-- (e.g. for Zen Picture-in-Picture). Remove once fixed upstream:
+--   https://github.com/hyprwm/Hyprland/discussions/16614
+local function is_real_fullscreen(w)
+	if not w then
+		return false
+	end
+	local fs = w.fullscreen
+	return fs == 2 or fs == 3 or fs == true
+end
+
+local resize_on_border_disabled = false
+local saved_resize_on_border = true
+
+local function sync_fullscreen_resize_on_border(w)
+	local want_disabled = is_real_fullscreen(w)
+	if want_disabled and not resize_on_border_disabled then
+		local cur = hl.get_config("general:resize_on_border")
+		saved_resize_on_border = (cur == nil) and true or (cur ~= false and cur ~= 0)
+		hl.config({ general = { resize_on_border = false } })
+		resize_on_border_disabled = true
+	elseif not want_disabled and resize_on_border_disabled then
+		hl.config({ general = { resize_on_border = saved_resize_on_border } })
+		resize_on_border_disabled = false
+	end
+end
+
 -- Fortnite focus hook:
 -- 1. Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
--- 2. Work around two interlocking Hyprland 0.57.x pointer-constraint bugs without
---    needing stay_focused (so menus still let you move to DP-2 and click Discord):
---    - Bug 1 (InputManager.cpp mouseMoveUnified): m_lastCursorPosFloored is cached
---      with the unclamped coordinate BEFORE m_pointerConstraints.apply() warps
---      m_pointerPos back. Two consecutive identical left steps at the DP-1/DP-2
---      seam hit the early-return check, skip apply(), and strand m_pointerPos 1px
---      onto DP-2 (x = 1079.x) even while locked/confined.
---    - Bug 2 (InputManager.cpp processMouseDownNormal): general:resize_on_border
---      runs BEFORE the !isConstrained() click-focus guard and starts a resize drag
---      on DP-2's right border (x in [1079, 1080)), which calls rawWindowFocus()
---      and steals focus out of Fortnite (even bypassing stay_focused).
---    Paired with the matching isConstrained() guard in plugins/hyprbars/barDeco.cpp,
---    disabling general:resize_on_border while Fortnite is focused makes Bug 1's 1px
---    seam strand harmless during gameplay because Hyprland's own !isConstrained()
---    check keeps clicks inside Fortnite.
---    Remove the resize_on_border toggle once fixed upstream:
---      https://github.com/hyprwm/Hyprland/discussions/16614
+-- 2. Tuck away the Spotify scratchpad if Fortnite regains focus on its monitor.
 local function is_fortnite(w)
 	if not w then
 		return false
@@ -387,9 +406,6 @@ local function is_fortnite(w)
 		and title:match("^fortnite") ~= nil
 end
 
-local resize_on_border_disabled = false
-local saved_resize_on_border = true
-
 local function sync_fortnite_state(w)
 	local want = is_fortnite(w)
 
@@ -398,16 +414,6 @@ local function sync_fortnite_state(w)
 		hl.dispatch(hl.dsp.submap("fortnite"))
 	elseif not want and cur_submap == "fortnite" then
 		hl.dispatch(hl.dsp.submap("reset"))
-	end
-
-	if want and not resize_on_border_disabled then
-		local cur = hl.get_config("general:resize_on_border")
-		saved_resize_on_border = (cur == nil) and true or (cur ~= false and cur ~= 0)
-		hl.config({ general = { resize_on_border = false } })
-		resize_on_border_disabled = true
-	elseif not want and resize_on_border_disabled then
-		hl.config({ general = { resize_on_border = saved_resize_on_border } })
-		resize_on_border_disabled = false
 	end
 
 	if want and w then
@@ -423,23 +429,28 @@ local function sync_fortnite_state(w)
 	end
 end
 
-hl.on("window.active", sync_fortnite_state)
+local function sync_focus_guards(w)
+	sync_fullscreen_resize_on_border(w)
+	sync_fortnite_state(w)
+end
+
+hl.on("window.active", sync_focus_guards)
+hl.on("window.fullscreen", function()
+	sync_fullscreen_resize_on_border(hl.get_active_window())
+end)
 hl.on("workspace.active", function()
-	sync_fortnite_state(hl.get_active_window())
+	sync_focus_guards(hl.get_active_window())
 end)
 hl.on("layer.closed", function(layer)
 	local ns = layer and layer.namespace or ""
 	if ns:sub(1, 4) == "dms:" then
-		local active = hl.get_active_window()
-		if is_fortnite(active) then
-			sync_fortnite_state(active)
-		end
+		sync_focus_guards(hl.get_active_window())
 	end
 end)
 hl.on("window.close", function(w)
-	if is_fortnite(w) then
+	if is_fortnite(w) or is_real_fullscreen(w) or resize_on_border_disabled then
 		hl.timer(function()
-			sync_fortnite_state(hl.get_active_window())
+			sync_focus_guards(hl.get_active_window())
 		end, { timeout = 1, type = "oneshot" })
 	end
 end)
@@ -449,7 +460,7 @@ hl.on("window.title", function(w)
 		sync_fortnite_state(active)
 	end
 end)
-sync_fortnite_state(hl.get_active_window())
+sync_focus_guards(hl.get_active_window())
 
 -- Machine-specific overrides (loaded if present, e.g. from desktop or laptop packages)
 pcall(require, "desktop")

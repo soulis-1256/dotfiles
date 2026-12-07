@@ -1,0 +1,48 @@
+--- a/Modules/DBar/Widgets/Media.qml
++++ b/Modules/DBar/Widgets/Media.qml
+@@ -84,42 +84,18 @@
+         active: root.lyricsEnabled && root.playerAvailable
+     }
+ 
+-    Loader {
+-        id: tooltipLoader
+-        active: false
+-        sourceComponent: DTooltip {}
+-    }
+-
+-    function showTrackTooltip() {
+-        if (!root.lyricActive || !root.parentScreen)
+-            return;
+-        tooltipLoader.active = true;
+-        const anchor = root.contextMenuAnchor();
+-        tooltipLoader.item.show(root.trackSummary, anchor.x, anchor.y, anchor.screen, anchor.isVertical && anchor.edge === "left", anchor.isVertical && anchor.edge === "right");
+-    }
+-
+-    function hideTrackTooltip() {
+-        tooltipLoader.item?.hide();
+-        tooltipLoader.active = false;
+-    }
+-
+-    onIsMouseHoveredChanged: isMouseHovered ? showTrackTooltip() : hideTrackTooltip()
+-    onLyricActiveChanged: {
+-        if (!lyricActive)
+-            hideTrackTooltip();
+-    }
+-    onClicked: hideTrackTooltip()
++    // Hover tooltip disabled
+ 
+     onWheel: function (wheelEvent) {
+         if (SettingsData.widgetOption("music", widgetData, "audioScrollMode") === "nothing")
+             return;
+ 
+         if (SettingsData.widgetOption("music", widgetData, "audioScrollMode") === "volume") {
++            wheelEvent.accepted = true;
++
+             if (!usePlayerVolume)
+                 return;
+ 
+-            wheelEvent.accepted = true;
+-
+             const deltaY = wheelEvent.angleDelta.y;
+             const isMouseWheelY = Math.abs(deltaY) >= 120 && (Math.abs(deltaY) % 120) === 0;
+ 

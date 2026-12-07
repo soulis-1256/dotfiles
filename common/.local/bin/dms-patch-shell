@@ -1,51 +1,114 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+DMS_BIN="/usr/bin/dms"
+STATE_DIR="${HOME}/.local/share/dms-shell"
+UPSTREAM_DIR="${STATE_DIR}/upstream"
+PATCHED_DIR="${STATE_DIR}/patched"
+UPSTREAM_STAMP="${UPSTREAM_DIR}/.dms-bin.stamp"
+PATCHED_STAMP="${PATCHED_DIR}/.dms-state.stamp"
+
 PATCH_DIR="${HOME}/.config/dms/patches"
 if [[ ! -d "$PATCH_DIR" ]]; then
     PATCH_DIR="${HOME}/dotfiles/common/.config/dms/patches"
 fi
-
 if [[ -d "$PATCH_DIR" ]]; then
     PATCH_DIR="$(readlink -f "$PATCH_DIR")"
 else
+    PATCH_DIR=""
+fi
+
+bin_stamp="$(stat -c '%s:%Y' "$DMS_BIN")"
+
+patch_files=()
+if [[ -n "$PATCH_DIR" ]]; then
+    while IFS= read -r pf; do
+        patch_files+=("$pf")
+    done < <(find -L "$PATCH_DIR" -maxdepth 1 -type f -name '*.patch' | sort)
+fi
+
+if (( ${#patch_files[@]} > 0 )); then
+    patch_stamp="$(
+        for pf in "${patch_files[@]}"; do
+            printf '%s\n' "$(basename "$pf")"
+            cat "$pf"
+        done | sha256sum | awk '{print $1}'
+    )"
+else
+    patch_stamp="none"
+fi
+
+want_state="${bin_stamp}:${patch_stamp}"
+have_upstream=""
+have_state=""
+[[ -f "$UPSTREAM_STAMP" ]] && have_upstream="$(cat "$UPSTREAM_STAMP" 2>/dev/null || true)"
+[[ -f "$PATCHED_STAMP" ]] && have_state="$(cat "$PATCHED_STAMP" 2>/dev/null || true)"
+
+# Fast path: neither /usr/bin/dms nor patches changed since last build.
+if [[ -f "${UPSTREAM_DIR}/shell.qml" && "$have_upstream" == "$bin_stamp" \
+   && -f "${PATCHED_DIR}/shell.qml" && "$have_state" == "$want_state" ]]; then
     exit 0
 fi
 
-UID_NUM="$(id -u)"
-BASE_DIR="/run/user/${UID_NUM}/dms-shell"
+tmp_dir=""
+upstream_stage=""
+patched_stage=""
+cleanup() {
+    for d in "$tmp_dir" "$upstream_stage" "$patched_stage"; do
+        [[ -n "$d" && -e "$d" ]] || continue
+        chmod -R u+w "$d" 2>/dev/null || true
+        rm -rf "$d" 2>/dev/null || true
+    done
+}
+trap cleanup EXIT
 
-if [[ ! -d "$BASE_DIR" ]]; then
-    exit 0
-fi
+swap_dir() {
+    local stage="$1"
+    local target="$2"
+    local old="${target}.old.$$"
+    if [[ -d "$target" ]]; then
+        chmod -R u+w "$target" 2>/dev/null || true
+        mv "$target" "$old"
+    fi
+    mv "$stage" "$target"
+    rm -rf "$old"
+}
 
-applied_count=0
+mkdir -p "$STATE_DIR"
 
-for shell_dir in "$BASE_DIR"/*; do
-    if [[ ! -d "$shell_dir" ]]; then
-        continue
+# Re-extract pristine embedded UI only on first run or after /usr/bin/dms updates.
+if [[ ! -f "${UPSTREAM_DIR}/shell.qml" || "$have_upstream" != "$bin_stamp" ]]; then
+    tmp_dir="$(mktemp -d)"
+    env -u DMS_SHELL_DIR XDG_RUNTIME_DIR="$tmp_dir" "$DMS_BIN" doctor >/dev/null 2>&1 || true
+
+    extracted_dir="$(find "${tmp_dir}/dms-shell" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n1 || true)"
+    if [[ -z "$extracted_dir" || ! -f "${extracted_dir}/shell.qml" ]]; then
+        echo "dms-patch-shell: failed to extract embedded DMS UI" >&2
+        exit 1
     fi
 
-    while IFS= read -r patch_file; do
-        rel_path="${patch_file#$PATCH_DIR/}"
-        target_file="$shell_dir/$rel_path"
-        target_dir="$(dirname "$target_file")"
+    upstream_stage="${UPSTREAM_DIR}.staging.$$"
+    cp -a "$extracted_dir" "$upstream_stage"
+    chmod -R u+w "$upstream_stage"
+    printf '%s\n' "$bin_stamp" > "${upstream_stage}/.dms-bin.stamp"
+    swap_dir "$upstream_stage" "$UPSTREAM_DIR"
+    upstream_stage=""
+fi
 
-        if [[ -d "$target_dir" ]]; then
-            if cmp -s "$patch_file" "$target_file" 2>/dev/null; then
-                continue
-            fi
-            chmod u+w "$target_dir" "$target_file" 2>/dev/null || true
-            cp -f "$patch_file" "$target_file"
-            ((applied_count++)) || true
-        fi
-    done < <(find -L "$PATCH_DIR" -type f)
+# Rebuild patched tree cleanly from pristine upstream (so patch deletes revert automatically).
+patched_stage="${PATCHED_DIR}.staging.$$"
+cp -a --reflink=auto "$UPSTREAM_DIR" "$patched_stage"
+rm -f "${patched_stage}/.dms-bin.stamp"
+
+for pf in "${patch_files[@]}"; do
+    name="$(basename "$pf")"
+    if patch -d "$patched_stage" -p1 --batch --forward --no-backup-if-mismatch -r - --dry-run < "$pf" >/dev/null 2>&1; then
+        patch -d "$patched_stage" -p1 --batch --forward --no-backup-if-mismatch -r - < "$pf" >/dev/null
+    else
+        echo "dms-patch-shell: WARNING: skipping ${name} (does not apply cleanly to current DMS)" >&2
+    fi
 done
 
-# If any patch was applied or updated, signal DMS to reload Quickshell
-if (( applied_count > 0 )); then
-    dms_pid="${MAINPID:-$(pgrep -u "$UID_NUM" -x dms 2>/dev/null | head -n1 || true)}"
-    if [[ -n "$dms_pid" ]]; then
-        kill -USR1 "$dms_pid" 2>/dev/null || true
-    fi
-fi
+printf '%s\n' "$want_state" > "${patched_stage}/.dms-state.stamp"
+swap_dir "$patched_stage" "$PATCHED_DIR"
+patched_stage=""

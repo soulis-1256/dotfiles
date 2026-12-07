@@ -1,0 +1,78 @@
+--- a/Modules/DBar/DBarBody.qml
++++ b/Modules/DBar/DBarBody.qml
+@@ -189,6 +189,10 @@
+         case "settings":
+             PopoutService.toggleSettings();
+             return true;
++        case "cpu":
++        case "cpu-widget":
++        case "processlist":
++            return triggerCpuWidgetCentered();
+         }
+         return false;
+     }
+@@ -196,11 +200,51 @@
+     function handleEmptyBarClick(button, clickItem, clickX, clickY) {
+         if (button === Qt.MiddleButton)
+             return runBarClickAction(barConfig?.middleClickAction ?? "none", clickItem, clickX, clickY);
+-        if (button === Qt.RightButton)
+-            return runBarClickAction(barConfig?.rightClickAction ?? "none", clickItem, clickX, clickY);
++        if (button === Qt.RightButton) {
++            const action = barConfig?.rightClickAction ?? "none";
++            if (action !== "none")
++                return runBarClickAction(action, clickItem, clickX, clickY);
++            return triggerCpuWidgetCentered();
++        }
+         return false;
+     }
+ 
++    function triggerCpuWidgetCentered() {
++        const loader = PopoutService.processListPopoutLoader;
++        if (!loader)
++            return false;
++        loader.active = true;
++
++        const popout = PopoutService.processListPopout ?? loader.item;
++        if (!popout) {
++            const conn = loader.loaded.connect(() => {
++                conn.disconnect();
++                triggerCpuWidgetCentered();
++            });
++            return true;
++        }
++
++        const effectiveBarConfig = barConfig;
++        const targetScreen = screen;
++        const targetWidth = targetScreen?.width || 0;
++        const targetHeight = targetScreen?.height || 0;
++
++        if (popout.setBarContext)
++            popout.setBarContext(-1, 0);
++
++        if (popout.setTriggerPosition) {
++            popout.setTriggerPosition(targetWidth / 2, targetHeight / 2, 0, "center", targetScreen, -1, 0, 0, effectiveBarConfig, null);
++        }
++        popout.triggerScreen = targetScreen;
++
++        if (typeof popout.prepareForTrigger === "function") {
++            popout.prepareForTrigger("cpu", "click");
++        }
++
++        PopoutManager.requestPopout(popout, undefined, "cpu");
++        return true;
++    }
++
+     function triggerControlCenterAt(clickItem, clickX, clickY) {
+         const loader = PopoutService.controlCenterLoader;
+         if (!loader)
+@@ -1160,6 +1204,10 @@
+             hoverEnabled: topBarCore.autoHide && !inOverview && !topBarCore.popoutPinsReveal
+             acceptedButtons: barWindow.clickThroughEnabled || barWindow.isIsland ? Qt.NoButton : Qt.RightButton
+             enabled: !inOverview && (topBarCore.autoHide || !barWindow.clickThroughEnabled)
++            onClicked: mouse => {
++                if (mouse.button === Qt.RightButton)
++                    barWindow.handleEmptyBarClick(mouse.button, topBarMouseArea, mouse.x, mouse.y);
++            }
+             onPositionChanged: mouse => {
+                 if (!topBarCore.gapEnterSuppressed)
+                     return;

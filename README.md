@@ -27,7 +27,7 @@ dotfiles/
 │   │   ├── hypr/                       # Hyprland base, user binds, window rules
 │   │   ├── dms/
 │   │   │   ├── plugins/                # Bar and daemon plugins (weather, clock, network, game overlay)
-│   │   │   └── patches/                # Four files copied onto the unpacked Dux shell
+│   │   │   └── patches/                # Unified diff patches applied to the unpacked Dux shell
 │   │   ├── systemd/user/               # dms drop-in that runs the patch copy at start
 │   │   ├── ghostty/                    # Ghostty terminal styling & keybinds
 │   │   ├── fish/                       # Fish shell configuration & completions
@@ -35,7 +35,7 @@ dotfiles/
 │   │   ├── gtk-3.0/                    # GTK3 styling & colors
 │   │   └── gtk-4.0/                    # GTK4 styling & colors
 │   ├── .local/bin/
-│   │   ├── dms-patch-shell             # Copies patches onto the shell Dux just unpacked
+│   │   ├── dms-patch-shell             # Builds DMS_SHELL_DIR from embedded UI + unified patches before start
 │   │   └── dms-game-overlay            # Super: Control Center in games, launcher on desktop
 │   └── .bashrc                         # Base interactive bash config
 │
@@ -150,6 +150,6 @@ The workspace switcher shows an app hover preview when that workspace has at lea
 Dux owns the shell. These dotfiles add the pieces around it.
 
 - **Plugins**, in `common/.config/dms/plugins/`. Both machine profiles symlink that directory. The set is the weather pill, the stacked clock, the network pill, and the fullscreen game overlay.
-- **Four patch files**, in `common/.config/dms/patches/`. `dms-patch-shell` copies them onto the shell after `dms` unpacks it: the app launcher popout, the music pill, the keyboard-layout pill, and the Hyprland color template. They replace those Dux files wholesale, so a Dux update means replaying the edits onto the new originals.
+- **Unified patch files**, in `common/.config/dms/patches/`. `dms-patch-shell` runs before `dms.service` starts (`ExecStartPre`), caches the extracted embedded UI, applies the `*.patch` diffs onto a clean copy, and launches `dms` directly from `DMS_SHELL_DIR` with no boot-time reload. Incompatible patches are skipped with a journal warning on Dux updates rather than breaking the shell.
 - **Dux Files file chooser.** `common/.config/xdg-desktop-portal/hyprland-portals.conf` prefers `dfiles` for `org.freedesktop.impl.portal.FileChooser`, with Hyprland and GTK behind it. The portal description and system services are provided system-wide by `dux-files-bin`.
 - **Desktop lights, off unless you ask.** `tools/openrgb-theme/` is this PC's OpenRGB hook for scheme changes. Stow ignores `tools/`, and `install.sh` does not link it. `tools/openrgb-theme/enable.sh` turns it on here. The README in that directory has the wiring and the undo command.

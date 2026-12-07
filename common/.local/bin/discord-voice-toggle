@@ -62,7 +62,7 @@ fi
 
 # Fallback: discover Discord's StatusNotifierItem bus name dynamically.
 while read -r bus _ proc _; do
-  [[ "$bus" == org.freedesktop.StatusNotifierItem-* ]] || continue
+  [[ "$bus" == org.freedesktop.StatusNotifierItem-* || "$bus" == org.kde.StatusNotifierItem-* ]] || continue
   if [[ "${proc,,}" == *discord* || "${proc,,}" == *vesktop* || "${proc,,}" == *equibop* ]]; then
     if try_bus "$bus"; then
       exit 0

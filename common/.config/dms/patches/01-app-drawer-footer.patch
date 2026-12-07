@@ -1,0 +1,230 @@
+--- a/Modules/AppDrawer/AppDrawerPopout.qml
++++ b/Modules/AppDrawer/AppDrawerPopout.qml
+@@ -1,6 +1,10 @@
+ import QtQuick
++import Quickshell.Wayland
+ import qs.Common
++import qs.DCommon.Widgets
+ import qs.Modals.DLauncherV2
++import qs.Modules.ControlCenter
++import qs.Services
+ import qs.Widgets
+ 
+ DPopout {
+@@ -10,11 +14,36 @@
+ 
+     property string _pendingMode: ""
+     property string _pendingQuery: ""
++    property bool _powerMenuOwned: false
++    readonly property bool powerMenuOpen: PopoutService.powerMenuModalLoader?.item?.shouldBeVisible ?? false
++
++    backgroundInteractive: !powerMenuOpen
++    hoverDismissSuspended: powerMenuOpen
++    customKeyboardFocus: powerMenuOpen ? WlrKeyboardFocus.None : null
+ 
+     function show() {
+         open();
+     }
+ 
++    function openPowerMenuHere() {
++        const loader = PopoutService.powerMenuModalLoader;
++        if (!loader)
++            return;
++        loader.active = true;
++        if (!loader.item)
++            return;
++        const bounds = Qt.rect(alignedX, alignedY, popupWidth, popupHeight);
++        _powerMenuOwned = true;
++        loader.item.openFromControlCenter(bounds, screen);
++    }
++
++    function _closeIfPowerMenuOwned() {
++        if (!_powerMenuOwned)
++            return;
++        _powerMenuOwned = false;
++        close();
++    }
++
+     function openWithMode(mode) {
+         _pendingMode = mode || "";
+         open();
+@@ -42,7 +71,7 @@
+     }
+ 
+     popupWidth: 560
+-    popupHeight: 640
++    popupHeight: 696
+     triggerWidth: 40
+     positioning: ""
+     contentHandlesKeys: contentLoader.item?.launcherContent?.editMode ?? false
+@@ -93,6 +122,19 @@
+         }
+     }
+ 
++    Connections {
++        target: PopoutService.powerMenuModalLoader?.item ?? null
++        function onPowerActionRequested(action, title, message) {
++            appDrawerPopout._closeIfPowerMenuOwned();
++        }
++        function onLockRequested() {
++            appDrawerPopout._closeIfPowerMenuOwned();
++        }
++        function onDialogClosed() {
++            Qt.callLater(() => appDrawerPopout._powerMenuOwned = false);
++        }
++    }
++
+     content: Component {
+         Rectangle {
+             id: contentContainer
+@@ -121,15 +163,28 @@
+                 anchors.fill: parent
+                 focus: true
+ 
+-                LauncherContent {
+-                    id: launcherContent
+-                    anchors.fill: parent
+-                    parentModal: modalAdapter
+-                    viewModeContext: "appDrawer"
+-                    transientSurfaceTracker: appDrawerPopout.transientSurfaceTracker
++                Item {
++                    id: launcherContentContainer
++                    anchors.top: parent.top
++                    anchors.left: parent.left
++                    anchors.right: parent.right
++                    anchors.bottom: launcherFooter.top
++                    clip: true
++
++                    LauncherContent {
++                        id: launcherContent
++                        anchors.fill: parent
++                        parentModal: modalAdapter
++                        viewModeContext: "appDrawer"
++                        transientSurfaceTracker: appDrawerPopout.transientSurfaceTracker
++                    }
+                 }
+ 
+                 Keys.onEscapePressed: event => {
++                    if (appDrawerPopout.powerMenuOpen) {
++                        event.accepted = true;
++                        return;
++                    }
+                     if (launcherContent.editMode) {
+                         launcherContent.closeEditMode();
+                         event.accepted = true;
+@@ -138,6 +193,115 @@
+                     appDrawerPopout.close();
+                     event.accepted = true;
+                 }
++
++                Rectangle {
++                    id: launcherFooter
++                    anchors.left: parent.left
++                    anchors.right: parent.right
++                    anchors.bottom: parent.bottom
++                    height: 56
++                    bottomLeftRadius: Theme.windowRadius
++                    bottomRightRadius: Theme.windowRadius
++                    color: "transparent"
++
++                    MouseArea {
++                        anchors.fill: parent
++                        // Consume clicks in empty footer area so they don't dismiss popout
++                    }
++
++                    Rectangle {
++                        anchors.top: parent.top
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        height: 1
++                        color: Theme.outlineVariant
++                    }
++
++                    Item {
++                        anchors.left: parent.left
++                        anchors.leftMargin: Theme.spacingL
++                        anchors.right: actionsRow.left
++                        anchors.rightMargin: Theme.spacingM
++                        anchors.verticalCenter: parent.verticalCenter
++                        height: 40
++
++                        UserIdentity {
++                            anchors.fill: parent
++                            live: appDrawerPopout.shouldBeVisible
++                            avatarSize: 36
++                            textGap: Theme.spacingM
++                            stacked: false
++                            contentColor: Theme.onSurface
++                            mutedColor: Theme.onSurfaceVariant
++                        }
++                    }
++
++                    Row {
++                        id: actionsRow
++                        anchors.right: parent.right
++                        anchors.rightMargin: Theme.spacingL
++                        anchors.verticalCenter: parent.verticalCenter
++                        spacing: Theme.spacingS
++
++                        DActionButton {
++                            width: 44
++                            height: 36
++                            buttonSize: 36
++                            circular: false
++                            radius: Theme.cornerRadiusM
++                            backgroundColor: CcMetrics.tileInactiveColor
++                            border.width: Theme.layerOutlineWidth
++                            border.color: Theme.outlineMedium
++                            iconName: "settings"
++                            iconSize: Theme.iconSizeMedium
++                            iconColor: CcMetrics.tileInactiveIcon
++                            tooltipText: I18n.tr("Settings")
++                            tooltipSide: "top"
++                            onClicked: {
++                                appDrawerPopout.close();
++                                PopoutService.openSettings();
++                            }
++                        }
++
++                        DActionButton {
++                            width: 44
++                            height: 36
++                            buttonSize: 36
++                            circular: false
++                            radius: Theme.cornerRadiusM
++                            backgroundColor: CcMetrics.tileInactiveColor
++                            border.width: Theme.layerOutlineWidth
++                            border.color: Theme.outlineMedium
++                            iconName: "power_settings_new"
++                            iconSize: Theme.iconSizeMedium
++                            iconColor: Theme.error
++                            tooltipText: I18n.tr("Power")
++                            tooltipSide: "top"
++                            onClicked: appDrawerPopout.openPowerMenuHere()
++                        }
++                    }
++                }
++            }
++
++            Rectangle {
++                anchors.fill: parent
++                topLeftRadius: appDrawerPopout.surfaceCornerRadii.x
++                topRightRadius: appDrawerPopout.surfaceCornerRadii.y
++                bottomRightRadius: appDrawerPopout.surfaceCornerRadii.z
++                bottomLeftRadius: appDrawerPopout.surfaceCornerRadii.w
++                color: Qt.rgba(0, 0, 0, Theme.scrimAlpha)
++                opacity: appDrawerPopout.powerMenuOpen ? 1 : 0
++                visible: opacity > 0
++                z: CcMetrics.overlayZ
++
++                Behavior on opacity {
++                    enabled: CcMetrics.animationsEnabled
++                    NumberAnimation {
++                        duration: CcMetrics.fadeDuration
++                        easing.type: Easing.BezierSpline
++                        easing.bezierCurve: Theme.expressiveCurves.expressiveEffects
++                    }
++                }
+             }
+         }
+     }
