@@ -66,3 +66,23 @@ hl.window_rule({
 	no_initial_focus = true,
 	suppress_event = "fullscreenoutput",
 })
+
+-- VLC runs under XWayland (`-platform xcb`) and spawns frameless child windows
+-- (timeline hover tooltip, fullscreen HUD) with class = "vlc" and title = "" / "vlc".
+-- Scope the floating 1100x700 size to the main player window only, and keep
+-- tooltip/HUD windows unblurred, borderless, shadowless, and focus-free.
+hl.window_rule({
+	match = { class = "^(vlc)$", title = ".*VLC media player$" },
+	float = true,
+	size = { 1100, 700 },
+})
+hl.window_rule({
+	match = { class = "^(vlc)$", title = "^([vV][lL][cC])?$" },
+	float = true,
+	no_blur = true,
+	no_shadow = true,
+	no_anim = true,
+	no_initial_focus = true,
+	border_size = 0,
+	rounding = 0,
+})

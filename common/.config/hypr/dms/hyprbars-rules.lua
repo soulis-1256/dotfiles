@@ -77,4 +77,10 @@ pcall(function()
 		["hyprbars:no_bar"] = true,
 		tag = "+nobar",
 	})
+
+	hl.window_rule({
+		match = { class = "^(vlc)$", title = "^([vV][lL][cC])?$" },
+		["hyprbars:no_bar"] = true,
+		tag = "+nobar",
+	})
 end)
