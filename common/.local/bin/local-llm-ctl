@@ -30,7 +30,7 @@ RUNNING_FILE = STATE_DIR / "running.json"
 TRANSITION_FILE = STATE_DIR / "transition.json"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
 GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
-GGUF_CACHE_VERSION = 3
+GGUF_CACHE_VERSION = 5
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "models_dir": "~/models",
@@ -233,6 +233,7 @@ KEEP_SUFFIXES = (
     ".attention.sliding_window",
     ".attention.sliding_window_pattern",
     ".attention.recurrent_layers",
+    ".num_loops",
 )
 
 KEEP_GENERAL = {
@@ -250,6 +251,40 @@ KEEP_GENERAL = {
     "split.no",
     "split.count",
 }
+
+
+EFFORT_LEVEL_NAMES = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+THINK_TAG_MARKERS = ("<think>", "</think>", "<|thought|>", "<|content_thinking|>", "<|start_thought|>")
+
+
+def analyze_chat_template(tpl: str) -> dict[str, Any]:
+    if not tpl:
+        return {
+            "reasoning": False,
+            "enable_thinking": False,
+            "preserve_thinking": False,
+            "reasoning_effort": False,
+            "effort_levels": [],
+        }
+    jinja_code = "\n".join(re.findall(r"\{[%\{].*?[%\}]}", tpl, flags=re.S))
+    has_enable = bool(re.search(r"\benable_thinking\b", jinja_code))
+    has_preserve = bool(re.search(r"\bpreserve_thinking\b", jinja_code))
+    has_effort = bool(re.search(r"\breasoning_effort\b", jinja_code))
+    has_rc = bool(re.search(r"\breasoning_content\b", jinja_code))
+    has_tags = any(tok in tpl for tok in THINK_TAG_MARKERS)
+
+    levels: list[str] = []
+    if has_effort:
+        quoted = set(re.findall(r"""['"]([a-z]+)['"]""", jinja_code))
+        levels = [lvl for lvl in EFFORT_LEVEL_NAMES if lvl in quoted]
+
+    return {
+        "reasoning": has_enable or has_effort or has_rc or has_tags,
+        "enable_thinking": has_enable,
+        "preserve_thinking": has_preserve,
+        "reasoning_effort": has_effort,
+        "effort_levels": levels,
+    }
 
 
 def parse_gguf_header(path: Path) -> dict[str, Any] | None:
@@ -299,9 +334,12 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
             for _ in range(n_kv):
                 key = read_str()
                 vtype = struct.unpack("<I", f.read(4))[0]
-                keep = key in KEEP_GENERAL or key.endswith(KEEP_SUFFIXES)
+                is_tpl = key == "tokenizer.chat_template" and vtype == 8
+                keep = is_tpl or key in KEEP_GENERAL or key.endswith(KEEP_SUFFIXES)
                 val = read_val(vtype, keep)
-                if keep and val is not None:
+                if is_tpl and isinstance(val, str):
+                    meta["_thinking"] = analyze_chat_template(val)
+                elif keep and val is not None:
                     meta[key] = val
 
             # Summarize exact tensor bytes using GGUF tensor offsets (works for any ggml_type)
@@ -498,7 +536,10 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
     n_layer_raw = meta.get(f"{p}block_count")
     n_layer = int(n_layer_raw) if isinstance(n_layer_raw, (int, float)) and n_layer_raw > 0 else 0
     n_nextn = int(meta.get(f"{p}nextn_predict_layers") or 0)
-    eff_layers = max(1, n_layer - n_nextn) if n_layer > 0 else 0
+    phys_layers = max(1, n_layer - n_nextn) if n_layer > 0 else 0
+    num_loops = int(meta.get(f"{p}num_loops") or 1)
+    if num_loops < 1:
+        num_loops = 1
 
     head_count = meta.get(f"{p}attention.head_count")
     head_kv = meta.get(f"{p}attention.head_count_kv")
@@ -529,7 +570,7 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
     kv_elems_per_tok = 0
     swa_fixed_elems = 0
 
-    for i in range(eff_layers):
+    for i in range(phys_layers):
         n_kv_i = head_val(head_kv, i, head_val(head_count, i, 1))
         if isinstance(recurrent, list) and i < len(recurrent) and bool(recurrent[i]):
             recurrent_layers += 1
@@ -554,6 +595,14 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
             full_layers += 1
             kv_elems_per_tok += n_kv_i * (d_k + d_v)
 
+    if num_loops > 1:
+        full_layers *= num_loops
+        swa_layers *= num_loops
+        recurrent_layers *= num_loops
+        kv_elems_per_tok *= num_loops
+        swa_fixed_elems *= num_loops
+    eff_layers = phys_layers * num_loops
+
     n_ctx_train = int(meta.get(f"{p}context_length") or 32768)
     expert_count = int(meta.get(f"{p}expert_count") or 0)
     expert_used = int(meta.get(f"{p}expert_used_count") or 0)
@@ -561,6 +610,7 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
     return {
         "architecture": arch,
         "total_layers": eff_layers,
+        "num_loops": num_loops,
         "full_attn_layers": full_layers,
         "swa_layers": swa_layers,
         "recurrent_layers": recurrent_layers,
@@ -951,6 +1001,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "default_ctx": default_ctx,
                     "default_kv_quant": str(override.get("default_kv_quant") or default_kv),
                     "sampling": sampling,
+                    "thinking": meta.get("_thinking"),
                     "binary": binary,
                     "bin_caps": bin_caps,
                     "host": str(override.get("host") or cfg["host"]),
@@ -1824,6 +1875,95 @@ def compute_status() -> dict[str, Any]:
 # ─── Commands ──────────────────────────────────────────────────────────────────
 
 
+def infer_pi_thinking_config(
+    thinking: dict[str, Any] | None,
+) -> tuple[bool, dict[str, str | None] | None, dict[str, Any]]:
+    base_compat: dict[str, Any] = {"supportsStore": False, "maxTokensField": "max_tokens"}
+    if not isinstance(thinking, dict) or not thinking.get("reasoning"):
+        return False, None, base_compat
+
+    has_enable = bool(thinking.get("enable_thinking"))
+    has_preserve = bool(thinking.get("preserve_thinking"))
+    has_effort = bool(thinking.get("reasoning_effort"))
+    levels = set(thinking.get("effort_levels") or [])
+
+    if has_enable and has_effort:
+        level_map: dict[str, str | None] | None = None
+        if levels:
+            off_val = "off" if "off" in levels else ("none" if "none" in levels else None)
+            level_map = {
+                "off": off_val,
+                "minimal": "minimal" if "minimal" in levels else None,
+                "low": "low" if "low" in levels else None,
+                "medium": "medium" if "medium" in levels else None,
+                "high": "high" if "high" in levels else None,
+                "xhigh": "xhigh" if "xhigh" in levels else None,
+                "max": "max" if "max" in levels else None,
+            }
+        kwargs: dict[str, Any] = {
+            "enable_thinking": {"$var": "thinking.enabled"},
+            "reasoning_effort": {"$var": "thinking.effort"},
+        }
+        if has_preserve:
+            kwargs["preserve_thinking"] = True
+        compat = {
+            **base_compat,
+            "supportsReasoningEffort": False,
+            "thinkingFormat": "chat-template",
+            "chatTemplateKwargs": kwargs,
+        }
+        return True, level_map, compat
+
+    if has_enable:
+        level_map = {"minimal": None, "low": None, "medium": None}
+        if has_preserve:
+            compat = {
+                **base_compat,
+                "supportsReasoningEffort": False,
+                "thinkingFormat": "qwen-chat-template",
+            }
+        else:
+            compat = {
+                **base_compat,
+                "supportsReasoningEffort": False,
+                "thinkingFormat": "chat-template",
+                "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
+            }
+        return True, level_map, compat
+
+    if has_effort:
+        level_map = None
+        if levels:
+            mapped: dict[str, str | None] = {}
+            if "none" in levels:
+                mapped["off"] = "none"
+            elif "off" in levels:
+                mapped["off"] = "off"
+            else:
+                mapped["off"] = None
+            for lvl in ("minimal", "low", "medium", "high"):
+                if lvl not in levels:
+                    mapped[lvl] = None
+            for opt_lvl in ("xhigh", "max"):
+                if opt_lvl in levels:
+                    mapped[opt_lvl] = opt_lvl
+            if mapped:
+                level_map = mapped
+        compat = {
+            **base_compat,
+            "supportsReasoningEffort": True,
+            "thinkingFormat": "openai",
+        }
+        return True, level_map, compat
+
+    # Always-on reasoning template (e.g. <think> without enable_thinking or reasoning_effort)
+    return (
+        True,
+        {"off": None, "minimal": None, "low": None, "medium": None},
+        {**base_compat, "supportsReasoningEffort": False},
+    )
+
+
 def sync_pi_models(
     cfg: dict[str, Any],
     models: list[dict[str, Any]],
@@ -1943,6 +2083,27 @@ def sync_pi_models(
             if entry.get("input") != new_input:
                 entry["input"] = new_input
                 changed = True
+
+            entry_compat = entry.get("compat") if isinstance(entry.get("compat"), dict) else {}
+            has_custom_thinking = (
+                "thinkingFormat" in entry_compat
+                or "supportsReasoningEffort" in entry_compat
+                or "thinkingLevelMap" in entry
+            )
+            if not has_custom_thinking and isinstance(rep.get("thinking"), dict):
+                reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
+                if entry.get("reasoning") != reasoning:
+                    entry["reasoning"] = reasoning
+                    changed = True
+                if level_map is not None:
+                    entry["thinkingLevelMap"] = level_map
+                    changed = True
+                merged_compat = dict(entry_compat)
+                merged_compat.update(inferred_compat)
+                if merged_compat != entry_compat:
+                    entry["compat"] = merged_compat
+                    changed = True
+
             if rep["id"] == selected_id:
                 active_pi_model_id = str(entry.get("id") or "")
 
@@ -1951,18 +2112,20 @@ def sync_pi_models(
             mset = get_model_settings(rep, state)
             ctx = int(mset["ctx"])
             max_toks = min(65536, max(4096, ctx // 2))
-            existing_entries.append(
-                {
-                    "id": fam,
-                    "name": format_display_name(rep, mset),
-                    "reasoning": True,
-                    "input": ["text", "image"] if rep.get("mmproj_path") else ["text"],
-                    "contextWindow": ctx,
-                    "maxTokens": max_toks,
-                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                    "compat": {"supportsStore": False, "maxTokensField": "max_tokens"},
-                }
-            )
+            reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
+            new_entry: dict[str, Any] = {
+                "id": fam,
+                "name": format_display_name(rep, mset),
+                "reasoning": reasoning,
+                "input": ["text", "image"] if rep.get("mmproj_path") else ["text"],
+                "contextWindow": ctx,
+                "maxTokens": max_toks,
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                "compat": inferred_compat,
+            }
+            if level_map is not None:
+                new_entry["thinkingLevelMap"] = level_map
+            existing_entries.append(new_entry)
             changed = True
             if rep["id"] == selected_id:
                 active_pi_model_id = fam
