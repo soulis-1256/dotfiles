@@ -200,7 +200,7 @@ end
 
 bind_discord_shortcuts()
 
--- Left Ctrl tap -> toggle Discord mute (works globally and in the Fortnite submap).
+-- Left Ctrl tap -> toggle Discord mute (works globally and in the game_locked submap).
 -- Handled via input.keyboard.key instead of hl.bind("CTRL + Control_L", ..., { release = true })
 -- because Hyprland's CBind::matches rejects modifier-only binds whenever ANY other key
 -- (e.g. W/Shift/Space while gaming) is already held before Control_L is pressed.
@@ -453,7 +453,7 @@ end
 
 hl.bind("SUPER + S", toggle_spotify, { description = "Toggle Spotify scratchpad" })
 
--- Spotify-only volume controls (global + Fortnite submap)
+-- Spotify-only volume controls (global + game_locked submap)
 local spotify_vol = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/spotify-volume"
 local SPOTIFY_VOL_STEP = 5
 local SPOTIFY_FLUSH_MS = 40
@@ -570,11 +570,12 @@ hl.unbind("SUPER + asciitilde")
 hl.bind("SUPER + grave", super_tilde_action, { description = "Terminal (or Control Center over fullscreen)" })
 hl.bind("SUPER + asciitilde", super_tilde_action, { description = "Terminal (or Control Center over fullscreen)" })
 
--- Whitelisted keybinds active while Fortnite is focused (entered/exited
--- automatically by the Fortnite focus hook in hyprland.lua). Everything else
--- (Super tap, Super+Q/E/F/W/V/space/L/P, Ctrl+Shift+R, Alt+Tab,
--- Super+LMB/RMB, etc.) is disabled and passes through.
-hl.define_submap("fortnite", function()
+-- Whitelisted keybinds active while any game/app holds a pointer constraint
+-- (entered/exited automatically by sync_game_submap in hyprland.lua). Everything
+-- else (Super tap, Super+Q/E/F/W/V/space/L/P, Ctrl+Shift+R, Alt+Tab,
+-- Super+LMB/RMB, etc.) is ignored while pointer-locked and automatically freed
+-- the instant the cursor unlocks (lobby, inventory, Esc menu, desktop).
+hl.define_submap("game_locked", function()
 	for i = 1, 9 do
 		hl.bind("SUPER + " .. i, hl.dsp.focus({ workspace = tostring(i) }))
 	end
@@ -605,7 +606,7 @@ hl.define_submap("fortnite", function()
 	hl.bind("SUPER + grave", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 	hl.bind("SUPER + asciitilde", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })
 
-	-- Allow Alt+F4 to close Fortnite (Fortnite's fullscreen Wine window ignores
-	-- soft WM_DELETE_WINDOW, so use Hyprland's built-in kill).
-	hl.bind("ALT + F4", hl.dsp.window.kill(), { description = "Close Fortnite" })
+	-- Allow Alt+F4 to close constrained games (e.g. Fortnite's fullscreen Wine
+	-- window ignores soft WM_DELETE_WINDOW, so use Hyprland's built-in kill).
+	hl.bind("ALT + F4", hl.dsp.window.kill(), { description = "Close constrained game" })
 end)

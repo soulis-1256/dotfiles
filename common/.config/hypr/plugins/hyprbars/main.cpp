@@ -14,6 +14,7 @@
 #include <hyprland/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp>
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/config/lua/types/LuaConfigColor.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 
 #include <hyprutils/string/VarList.hpp>
@@ -258,6 +259,16 @@ int newLuaButton(lua_State* L) {
     return 0;
 }
 
+static int luaIsConstrained(lua_State* L) {
+    lua_pushboolean(L, g_pInputManager && g_pInputManager->isConstrained());
+    return 1;
+}
+
+static int luaIsLocked(lua_State* L) {
+    lua_pushboolean(L, g_pInputManager && g_pInputManager->isLocked());
+    return 1;
+}
+
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     PHANDLE = handle;
 
@@ -333,6 +344,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.onDoubleClick);
 
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "add_button", ::newLuaButton);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "is_constrained", ::luaIsConstrained);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "is_locked", ::luaIsLocked);
     static auto P4 = Event::bus()->m_events.config.preReload.listen([&] { onPreConfigReload(); });
     static auto P5 = Event::bus()->m_events.config.reloaded.listen([&] { onConfigReloaded(); });
 

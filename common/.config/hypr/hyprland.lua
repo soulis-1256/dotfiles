@@ -287,13 +287,20 @@ hl.config({
 	},
 })
 
+local GAME_SUBMAP = "game_locked"
+
+local function is_pointer_constrained()
+	local fn = hl.plugin and hl.plugin.hyprbars and hl.plugin.hyprbars.is_constrained
+	return fn ~= nil and fn() == true
+end
+
 -- Hyprland's CLayerSurface::onMap() forces pointer focus onto any newly mapped
 -- OnDemand/Exclusive layer, even when the cursor is still over the bar. Clicks
 -- then go to that layer (or nowhere, if they land in an input-region hole) until
 -- the mouse moves. Re-hit-test pointer focus after DMS popouts/modals map,
 -- skipping non-focusable overlays (notifications/OSD/toasts) and active gaming.
 hl.on("layer.opened", function(layer)
-	if hl.get_current_submap() == "fortnite" then
+	if is_pointer_constrained() or hl.get_current_submap() == GAME_SUBMAP then
 		return
 	end
 	local ns = layer and layer.namespace or ""
@@ -419,25 +426,19 @@ local function sync_fullscreen_static_blur(w)
 	end
 end
 
--- Fortnite focus hook:
--- Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
-local function is_fortnite(w)
-	if not w then
-		return false
-	end
-	local cls = (w.class or w.initial_class or ""):lower()
-	local title = (w.title or w.initial_title or ""):lower()
-	return (cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe")
-		and title:match("^fortnite") ~= nil
-end
-
-local function sync_fortnite_state(w)
-	local want = is_fortnite(w)
-
+-- Pointer-constrained game submap hook:
+-- Enter the whitelisted "game_locked" submap (defined in dms/binds-custom.lua)
+-- whenever ANY game/app holds an active Wayland/XWayland pointer constraint
+-- (aiming/mouselook), and return to the normal global keymap ("reset") the
+-- instant the cursor is free (lobby, inventory, Esc menu, desktop).
+-- Checked on input.keyboard.key (fires synchronously before keybind matching)
+-- as well as focus/workspace/layer events for 0ms latency and zero polling.
+local function sync_game_submap()
+	local want = is_pointer_constrained()
 	local cur_submap = hl.get_current_submap()
-	if want and cur_submap ~= "fortnite" then
-		hl.dispatch(hl.dsp.submap("fortnite"))
-	elseif not want and cur_submap == "fortnite" then
+	if want and cur_submap ~= GAME_SUBMAP then
+		hl.dispatch(hl.dsp.submap(GAME_SUBMAP))
+	elseif not want and (cur_submap == GAME_SUBMAP or cur_submap == "fortnite") then
 		hl.dispatch(hl.dsp.submap("reset"))
 	end
 end
@@ -445,14 +446,18 @@ end
 local function sync_focus_guards(w)
 	sync_fullscreen_resize_on_border(w)
 	sync_fullscreen_static_blur(w)
-	sync_fortnite_state(w)
+	sync_game_submap()
 end
 
+hl.on("input.keyboard.key", function()
+	sync_game_submap()
+end)
 hl.on("window.active", sync_focus_guards)
 hl.on("window.fullscreen", function()
 	local active = hl.get_active_window()
 	sync_fullscreen_resize_on_border(active)
 	sync_fullscreen_static_blur(active)
+	sync_game_submap()
 end)
 hl.on("workspace.active", function()
 	sync_focus_guards(hl.get_active_window())
@@ -464,16 +469,10 @@ hl.on("layer.closed", function(layer)
 	end
 end)
 hl.on("window.close", function(w)
-	if is_fortnite(w) or is_real_fullscreen(w) or resize_on_border_disabled or static_blur_forced then
+	if is_real_fullscreen(w) or resize_on_border_disabled or static_blur_forced or hl.get_current_submap() == GAME_SUBMAP then
 		hl.timer(function()
 			sync_focus_guards(hl.get_active_window())
 		end, { timeout = 1, type = "oneshot" })
-	end
-end)
-hl.on("window.title", function(w)
-	local active = hl.get_active_window()
-	if active and w and active.address == w.address then
-		sync_fortnite_state(active)
 	end
 end)
 sync_focus_guards(hl.get_active_window())

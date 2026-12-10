@@ -67,6 +67,162 @@ hl.window_rule({
 	suppress_event = "fullscreenoutput",
 })
 
+-- Multi-game overflow: keep w9 as the primary game workspace, and if a second
+-- distinct game opens while w9 is already occupied by another game (e.g.
+-- Fortnite + KovaaK's), silently move the newly opened game to the first empty
+-- workspace in preferred order so Super+9 <-> Super+6 works even inside the
+-- game_locked submap.
+local GAME_PRIMARY_WS = 9
+local GAME_OVERFLOW_ORDER = { 6, 5, 3, 2, 8, 7, 4, 1 }
+local game_overflow_seen = {}
+
+local function win_addr(w)
+	if not w or not w.address then
+		return nil
+	end
+	local a = tostring(w.address):lower()
+	return a:find("^0x") and a or ("0x" .. a)
+end
+
+local function game_identity(w)
+	if not w then
+		return nil
+	end
+	local cls = (w.class or w.initial_class or ""):lower()
+	local title = (w.title or w.initial_title or ""):lower()
+	if (cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe") and title:match("^fortnite") then
+		return "fortnite"
+	end
+	if cls:match("^steam_app_") then
+		return cls
+	end
+	if cls:match("%.exe") then
+		return "exe:" .. cls
+	end
+	return nil
+end
+
+local function is_real_game_window(w)
+	if not w or not w.mapped or w.hidden then
+		return false
+	end
+	if game_identity(w) == nil then
+		return false
+	end
+	-- Ignore tiny floating helper/splash dialogs (EAC, crash reporters, etc.)
+	if w.floating and w.size and (w.size.x < 320 or w.size.y < 240) then
+		return false
+	end
+	return true
+end
+
+local function workspace_has_mapped_windows(ws_id)
+	for _, c in ipairs(hl.get_workspace_windows(ws_id) or {}) do
+		local ok, occupied = pcall(function()
+			return c.mapped and not c.hidden
+		end)
+		if ok and occupied then
+			return true
+		end
+	end
+	return false
+end
+
+local function pick_game_overflow_workspace()
+	for _, ws_id in ipairs(GAME_OVERFLOW_ORDER) do
+		if not workspace_has_mapped_windows(ws_id) then
+			return ws_id
+		end
+	end
+	return nil
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function maybe_overflow_game(w)
+	if not is_real_game_window(w) then
+		return
+	end
+	local addr = win_addr(w)
+	if not addr or game_overflow_seen[addr] then
+		return
+	end
+	local ws = w.workspace
+	if not ws or ws.id ~= GAME_PRIMARY_WS then
+		return
+	end
+
+	local my_id = game_identity(w)
+	local other_game_present = false
+	for _, c in ipairs(hl.get_workspace_windows(GAME_PRIMARY_WS) or {}) do
+		local ok, is_other = pcall(function()
+			local c_addr = win_addr(c)
+			if not c_addr or c_addr == addr then
+				return false
+			end
+			if not is_real_game_window(c) then
+				return false
+			end
+			if c.pid and w.pid and c.pid == w.pid then
+				return false
+			end
+			return game_identity(c) ~= my_id
+		end)
+		if ok and is_other then
+			other_game_present = true
+			break
+		end
+	end
+
+	game_overflow_seen[addr] = true
+
+	if not other_game_present then
+		return
+	end
+
+	local target_ws = pick_game_overflow_workspace()
+	if not target_ws then
+		return
+	end
+
+	pcall(function()
+		hl.dispatch(hl.dsp.window.move({ workspace = tostring(target_ws), window = w, silent = true }))
+	end)
+
+	local label = (w.title and w.title ~= "") and w.title or (w.class or "Game")
+	hl.exec_cmd(
+		"dms notify -e -t 3500 -a Hyprland "
+			.. shell_quote(label .. " -> Workspace " .. tostring(target_ws))
+			.. " "
+			.. shell_quote("Workspace " .. tostring(GAME_PRIMARY_WS) .. " already has a game")
+	)
+end
+
+-- Pre-seed already-open games so config reloads never reshuffle existing sessions.
+for _, existing in ipairs(hl.get_windows() or {}) do
+	local ok, should_seed = pcall(function()
+		return is_real_game_window(existing)
+	end)
+	if ok and should_seed then
+		local a = win_addr(existing)
+		if a then
+			game_overflow_seen[a] = true
+		end
+	end
+end
+
+hl.on("window.open", maybe_overflow_game)
+hl.on("window.class", maybe_overflow_game)
+hl.on("window.title", maybe_overflow_game)
+hl.on("window.close", function(w)
+	local a = win_addr(w)
+	if a then
+		game_overflow_seen[a] = nil
+	end
+end)
+
 -- VLC runs under XWayland (`-platform xcb`) and spawns frameless child windows
 -- (timeline hover tooltip, fullscreen HUD) with class = "vlc" and title = "" / "vlc".
 -- Scope the floating 1100x700 size to the main player window only, and keep
