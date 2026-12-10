@@ -90,11 +90,12 @@ hl.config({
 			enabled = true,
 			-- Hyprland 0.57 blur variants (0-10):
 			-- User favorites:
-			--   * 3: drops        - Active default (rain streams running down glass)
-			--   * 7: heat_shimmer - Favorite animated alternative (hot air convection waves)
-			--   * 0: kawase       - Favorite static alternative (clean Dual-Kawase frosted glass)
+			--   * 0: kawase       - Active default (clean Dual-Kawase frosted glass, ~26-28W desktop idle)
+			--   * 3: drops        - Animated rain streams (~62W desktop idle; auto-drops to 0 in fullscreen)
+			--   * 7: heat_shimmer - Animated hot air convection waves (~40W desktop idle; auto-drops to 0 in fullscreen)
 			-- Other variants: 1 frost, 2 ripple, 4 water, 5 fluid_jar, 6 prism, 8 acrylic, 9 aurora, 10 haze
-			variant = 3,
+			-- Tip: variant = 3 with drops.speed = 0 gives static raindrops at ~29W idle.
+			variant = 0,
 			ignore_opacity = true,
 			size = 8,
 			passes = 3,
@@ -395,6 +396,29 @@ local function sync_fullscreen_resize_on_border(w)
 	end
 end
 
+-- Auto-switch animated/custom blur variants (e.g. drops / heat_shimmer) to
+-- static kawase (variant 0) while any real-fullscreen window is focused, so
+-- games don't compete with continuous compositor blur shaders on adjacent
+-- monitors (e.g. translucent Discord on DP-2). Restores the previous variant
+-- when focus leaves fullscreen.
+local static_blur_forced = false
+local saved_blur_variant = 0
+
+local function sync_fullscreen_static_blur(w)
+	local want_static = is_real_fullscreen(w)
+	if want_static and not static_blur_forced then
+		local cur = tonumber(hl.get_config("decoration:blur:variant")) or 0
+		if cur ~= 0 then
+			saved_blur_variant = cur
+			hl.config({ decoration = { blur = { variant = 0 } } })
+			static_blur_forced = true
+		end
+	elseif not want_static and static_blur_forced then
+		hl.config({ decoration = { blur = { variant = saved_blur_variant } } })
+		static_blur_forced = false
+	end
+end
+
 -- Fortnite focus hook:
 -- Switch into the whitelisted "fortnite" submap (defined in dms/binds-custom.lua).
 local function is_fortnite(w)
@@ -420,12 +444,15 @@ end
 
 local function sync_focus_guards(w)
 	sync_fullscreen_resize_on_border(w)
+	sync_fullscreen_static_blur(w)
 	sync_fortnite_state(w)
 end
 
 hl.on("window.active", sync_focus_guards)
 hl.on("window.fullscreen", function()
-	sync_fullscreen_resize_on_border(hl.get_active_window())
+	local active = hl.get_active_window()
+	sync_fullscreen_resize_on_border(active)
+	sync_fullscreen_static_blur(active)
 end)
 hl.on("workspace.active", function()
 	sync_focus_guards(hl.get_active_window())
@@ -437,7 +464,7 @@ hl.on("layer.closed", function(layer)
 	end
 end)
 hl.on("window.close", function(w)
-	if is_fortnite(w) or is_real_fullscreen(w) or resize_on_border_disabled then
+	if is_fortnite(w) or is_real_fullscreen(w) or resize_on_border_disabled or static_blur_forced then
 		hl.timer(function()
 			sync_focus_guards(hl.get_active_window())
 		end, { timeout = 1, type = "oneshot" })

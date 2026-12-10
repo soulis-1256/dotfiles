@@ -20,7 +20,8 @@ Item {
         return Screen.devicePixelRatio || 1;
     }
     readonly property string kind: classify(code, isDay)
-    readonly property bool motion: animated && visible && opacity > 0.01
+    readonly property bool motion: animated && visible && opacity > 0.01 && (!Window.window || Window.window.visible)
+    readonly property bool needsTick: motion && (showSun || showMoon || dropCount > 0 || showFog || showBolt)
 
     onKindChanged: {
         if (sunCanvas && sunCanvas.visible) sunCanvas.requestPaint();
@@ -121,59 +122,62 @@ Item {
     property real phaseOffset: 0
     property real floatPhase: 0
     property real fogPhase: 0
+    property real precipPhase: 0
     property real boltFlash: 0.85
+    property real _boltMs: 0
+    property double _lastTickMs: 0
 
     readonly property real floatOffset: motion ? Math.sin(floatPhase + phaseOffset) * (0.25 * u) : 0
 
-    NumberAnimation on floatPhase {
-        from: 0
-        to: Math.PI * 2
-        duration: 4200
-        loops: Animation.Infinite
-        running: root.motion
-    }
+    Timer {
+        id: animTimer
+        // ~12 FPS for precipitation/lightning, ~8 FPS for gentle sun/moon/fog drift
+        // instead of VSync-locked 180Hz/165Hz NumberAnimations that wake both bars every frame.
+        interval: (root.dropCount > 0 || root.showBolt) ? 84 : 125
+        repeat: true
+        running: root.needsTick
 
-    NumberAnimation on fogPhase {
-        from: 0
-        to: Math.PI * 2
-        duration: 4800
-        loops: Animation.Infinite
-        running: root.motion && root.showFog
-    }
+        onRunningChanged: {
+            if (running) {
+                root._lastTickMs = Date.now();
+            } else {
+                root.boltFlash = 0.85;
+            }
+        }
 
-    SequentialAnimation {
-        running: root.motion && root.showBolt
-        loops: Animation.Infinite
+        onTriggered: {
+            const now = Date.now();
+            const dt = Math.min(250, Math.max(1, now - (root._lastTickMs || now)));
+            root._lastTickMs = now;
 
-        PauseAnimation {
-            duration: 3800
-        }
-        NumberAnimation {
-            target: root
-            property: "boltFlash"
-            to: 1.0
-            duration: 60
-        }
-        PauseAnimation {
-            duration: 50
-        }
-        NumberAnimation {
-            target: root
-            property: "boltFlash"
-            to: 0.55
-            duration: 50
-        }
-        NumberAnimation {
-            target: root
-            property: "boltFlash"
-            to: 1.0
-            duration: 70
-        }
-        NumberAnimation {
-            target: root
-            property: "boltFlash"
-            to: 0.85
-            duration: 250
+            if (root.showSun || root.showMoon) {
+                root.floatPhase = (root.floatPhase + (dt / 4200) * Math.PI * 2) % (Math.PI * 2);
+            }
+            if (root.showFog) {
+                root.fogPhase = (root.fogPhase + (dt / 4800) * Math.PI * 2) % (Math.PI * 2);
+            }
+            if (root.dropCount > 0) {
+                root.precipPhase = (root.precipPhase + dt / Math.max(1, root.fallMs)) % 1.0;
+            }
+            if (root.showBolt) {
+                const t = (root._boltMs + dt) % 4280;
+                root._boltMs = t;
+                let flash = 0.85;
+                if (t >= 3800 && t < 3860) {
+                    flash = 0.85 + 0.15 * ((t - 3800) / 60);
+                } else if (t >= 3860 && t < 3910) {
+                    flash = 1.0;
+                } else if (t >= 3910 && t < 3960) {
+                    flash = 1.0 - 0.45 * ((t - 3910) / 50);
+                } else if (t >= 3960 && t < 4030) {
+                    flash = 0.55 + 0.45 * ((t - 3960) / 70);
+                } else if (t >= 4030) {
+                    flash = 1.0 - 0.15 * ((t - 4030) / 250);
+                }
+                if (flash !== root.boltFlash) {
+                    root.boltFlash = flash;
+                }
+            }
         }
     }
 
@@ -187,16 +191,17 @@ Item {
         height: width
         x: (root.sunLarge ? 2.75 : 1.2) * root.u
         y: ((root.sunLarge ? 2.75 : 1.4) * root.u) + root.floatOffset
-        renderStrategy: Canvas.Cooperative
+        renderStrategy: Canvas.Immediate
         antialiasing: true
 
         property real paintScale: root.dpr
         canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-        onPaintScaleChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaintScaleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Component.onCompleted: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
@@ -230,16 +235,17 @@ Item {
         height: width
         x: (root.moonLarge ? 3.25 : 2.0) * root.u
         y: ((root.moonLarge ? 3.25 : 1.6) * root.u) + root.floatOffset
-        renderStrategy: Canvas.Cooperative
+        renderStrategy: Canvas.Immediate
         antialiasing: true
 
         property real paintScale: root.dpr
         canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-        onPaintScaleChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaintScaleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Component.onCompleted: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
@@ -282,16 +288,17 @@ Item {
         height: 10.2 * root.u
         x: 8.2 * root.u
         y: (root.dropCount > 0 ? 2.6 : 4.0) * root.u
-        renderStrategy: Canvas.Cooperative
+        renderStrategy: Canvas.Immediate
         antialiasing: true
 
         property real paintScale: root.dpr
         canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-        onPaintScaleChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaintScaleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Component.onCompleted: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
@@ -344,16 +351,17 @@ Item {
         height: (root.showBolt ? 12.0 : 11.2) * root.u
         x: (root.showBolt ? 2.2 : (root.kind.indexOf("partly") === 0 ? 8.0 : 3.4)) * root.u
         y: (root.showBolt ? 2.2 : (root.kind.indexOf("partly") === 0 ? 9.6 : (root.dropCount > 0 ? 3.6 : 6.6))) * root.u
-        renderStrategy: Canvas.Cooperative
+        renderStrategy: Canvas.Immediate
         antialiasing: true
 
         property real paintScale: root.dpr
         canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-        onPaintScaleChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaintScaleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Component.onCompleted: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
@@ -414,16 +422,17 @@ Item {
         height: 11.2 * root.u
         x: (24 - 6.8) / 2 * root.u
         y: 9.0 * root.u
-        renderStrategy: Canvas.Cooperative
+        renderStrategy: Canvas.Immediate
         antialiasing: true
 
         property real paintScale: root.dpr
         canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-        onPaintScaleChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaintScaleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Component.onCompleted: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
@@ -458,7 +467,6 @@ Item {
             id: dropItem
             required property int index
 
-            property real animProg: 0
             readonly property bool isSnowflake: root.snow || (root.hail && index % 2 === 1)
             readonly property bool isStorm: root.showBolt
 
@@ -479,7 +487,7 @@ Item {
             readonly property real baseY: (isStorm ? stormSlotY[index % 2] : slotY[index % slotY.length]) * root.u
             readonly property real fallDist: (isStorm ? 1.8 : (dropItem.isSnowflake ? 3.6 : 2.8)) * root.u
 
-            readonly property real progress: root.motion ? animProg : (0.2 + (index * 0.16) % 0.65)
+            readonly property real progress: root.motion ? (((root.precipPhase - index * 0.25) % 1.0) + 1.0) % 1.0 : (0.2 + (index * 0.16) % 0.65)
             readonly property real sway: isSnowflake ? Math.sin(progress * Math.PI * 2 + index) * 1.4 * root.u : 0
 
             // Slide smoothly down-and-to-the-left along the 24-degree slant vector
@@ -495,16 +503,17 @@ Item {
                 id: stormTeardropCanvas
                 visible: dropItem.isStorm
                 anchors.fill: parent
-                renderStrategy: Canvas.Cooperative
+                renderStrategy: Canvas.Immediate
                 antialiasing: true
 
                 property real paintScale: root.dpr
                 canvasSize: Qt.size(Math.max(1, Math.ceil(width * paintScale)), Math.max(1, Math.ceil(height * paintScale)))
 
-                onPaintScaleChanged: requestPaint()
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-                Component.onCompleted: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaintScaleChanged: if (visible) requestPaint()
+                onWidthChanged: if (visible) requestPaint()
+                onHeightChanged: if (visible) requestPaint()
+                Component.onCompleted: if (visible) requestPaint()
 
                 onPaint: {
                     const ctx = getContext("2d");
@@ -534,25 +543,6 @@ Item {
                 color: dropItem.isSnowflake ? "#ffffff" : "#00c2ff"
                 rotation: dropItem.isSnowflake ? 0 : 24
                 antialiasing: true
-            }
-
-            SequentialAnimation {
-                running: root.motion
-
-                PauseAnimation {
-                    duration: (dropItem.index * 0.25) * root.fallMs
-                }
-                SequentialAnimation {
-                    loops: Animation.Infinite
-                    NumberAnimation {
-                        target: dropItem
-                        property: "animProg"
-                        from: 0
-                        to: 1
-                        duration: root.fallMs
-                        easing.type: Easing.Linear
-                    }
-                }
             }
         }
     }
