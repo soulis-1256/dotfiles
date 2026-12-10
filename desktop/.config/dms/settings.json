@@ -174,7 +174,7 @@
     "apps": "list"
   },
   "networkPreference": "wifi",
-  "iconThemeDark": "System Default",
+  "iconThemeDark": "Papirus-Dark",
   "cursorSettings": {
     "theme": "Adwaita",
     "size": 24,
