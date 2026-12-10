@@ -29,6 +29,7 @@ dotfiles/
 │   │   ├── dms/
 │   │   │   ├── plugins/                # Bar and daemon plugins (weather, clock, network, game overlay)
 │   │   │   └── patches/                # Unified diff patches applied to the unpacked Dux shell
+│   │   ├── dfiles/                     # Dux Files UI settings (showSystemPartitions, view defaults)
 │   │   ├── systemd/user/               # dms drop-in that runs the patch copy at start
 │   │   ├── ghostty/                    # Ghostty terminal styling & keybinds
 │   │   ├── fish/                       # Fish shell configuration & completions
@@ -71,10 +72,10 @@ dotfiles/
 2. **Install Core System Packages** (Arch Linux / CachyOS):
    ```bash
    sudo pacman -S --needed stow git hyprland hyprlock xdg-desktop-portal-hyprland \
-                           xdg-desktop-portal-gtk adw-gtk-theme breeze-icons \
-                           wl-clipboard cliphist ghostty fish dolphin oo7
+                           xdg-desktop-portal-gtk adw-gtk-theme papirus-icon-theme \
+                           wl-clipboard cliphist ghostty fish oo7
    ```
-   *(If `gnome-keyring` is preinstalled, remove it so `oo7` owns `org.freedesktop.secrets`, and wire `pam_oo7.so` into `/etc/pam.d/{greetd,login,passwd}` — see [`TIPS.md`](TIPS.md#7-secret-service--keyring-auto-unlock-oo7--greetd).)*
+   *(Install `dux-files-bin` from AUR / Dux Labs repo for Dux Files; if `gnome-keyring` is preinstalled, remove it so `oo7` owns `org.freedesktop.secrets`, and wire `pam_oo7.so` into `/etc/pam.d/{greetd,login,passwd}` — see [`TIPS.md`](TIPS.md#7-secret-service--keyring-auto-unlock-oo7--greetd).)*
 
 ### 2. Clone the Repository
 

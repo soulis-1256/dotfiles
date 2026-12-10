@@ -198,7 +198,7 @@ exec docker run "${DOCKER_TTY_ARGS[@]}" --rm \
 
 ## 7. Secret Service & Keyring Auto-Unlock (`oo7` + `greetd`)
 
-`greetd` ships a minimal PAM stack with no keyring hooks, so apps using `org.freedesktop.secrets` (Epic Games Launcher, Spotify, `agy`, browsers) will pop up an unlock prompt after login unless PAM is wired. This setup uses **`oo7`** (Rust Secret Service provider, no GNOME dependencies) instead of `gnome-keyring`. (`kwallet` may still be installed as a `dolphin` → `kio` dependency; it does not claim `org.freedesktop.secrets` and will not conflict.)
+`greetd` ships a minimal PAM stack with no keyring hooks, so apps using `org.freedesktop.secrets` (Epic Games Launcher, Spotify, `agy`, browsers) will pop up an unlock prompt after login unless PAM is wired. This setup uses **`oo7`** (Rust Secret Service provider, no GNOME/KDE dependencies) instead of `gnome-keyring`.
 
 ### 1. Install `oo7` (and remove `gnome-keyring` if present)
 ```bash
