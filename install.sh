@@ -256,10 +256,16 @@ main() {
     cd "$DOTFILES_DIR"
     stow "${stow_flags[@]}" "${packages[@]}"
 
-    # Ensure DMS and gamepad-clock user services are enabled
+    # Ensure DMS, oo7, and gamepad-clock user services are enabled
     if command -v systemctl &>/dev/null; then
         systemctl --user list-unit-files dms.service &>/dev/null && systemctl --user enable dms.service >/dev/null 2>&1 || true
+        systemctl --user list-unit-files oo7-daemon.service &>/dev/null && systemctl --user enable oo7-daemon.service >/dev/null 2>&1 || true
         systemctl --user list-unit-files gamepad-clock.service &>/dev/null && systemctl --user enable gamepad-clock.service >/dev/null 2>&1 || true
+    fi
+
+    # Remind about root-owned PAM wiring on fresh installs (install.sh stays rootless)
+    if [[ -f /etc/pam.d/greetd ]] && ! grep -q 'pam_oo7\.so' /etc/pam.d/greetd 2>/dev/null; then
+        echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so yet — see TIPS.md to enable automatic keyring unlock on login."
     fi
 
     echo -e "\n${GREEN}[SUCCESS] Dotfiles deployed successfully for profile '${detected_profile}'.${NC}"

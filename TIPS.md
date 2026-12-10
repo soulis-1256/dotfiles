@@ -193,3 +193,71 @@ exec docker run "${DOCKER_TTY_ARGS[@]}" --rm \
     -w /workspace \
     nousresearch/hermes-agent:latest hermes "$@"
 ```
+
+---
+
+## 7. Secret Service & Keyring Auto-Unlock (`oo7` + `greetd`)
+
+`greetd` ships a minimal PAM stack with no keyring hooks, so apps using `org.freedesktop.secrets` (Epic Games Launcher, Spotify, `agy`, browsers) will pop up an unlock prompt after login unless PAM is wired. This setup uses **`oo7`** (Rust Secret Service provider, no GNOME dependencies) instead of `gnome-keyring`. (`kwallet` may still be installed as a `dolphin` → `kio` dependency; it does not claim `org.freedesktop.secrets` and will not conflict.)
+
+### 1. Install `oo7` (and remove `gnome-keyring` if present)
+```bash
+sudo pacman -R gnome-keyring 2>/dev/null || true
+sudo pacman -S --needed oo7
+systemctl --user enable --now oo7-daemon.service
+```
+*(Enabling `oo7-daemon.service` is also handled automatically by `./install.sh`.)*
+
+### 2. Wire `pam_oo7.so` into PAM
+Using a leading `-` (`-auth`, `-session`, `-password`) ensures login or `passwd` never breaks even if `oo7` is ever uninstalled.
+
+* **`/etc/pam.d/greetd`** — add after `system-local-login` in `auth` and `session`:
+  ```pam
+  #%PAM-1.0
+
+  auth       required     pam_securetty.so
+  auth       requisite    pam_nologin.so
+  auth       include      system-local-login
+  -auth      optional     pam_oo7.so
+  account    include      system-local-login
+  session    include      system-local-login
+  -session   optional     pam_oo7.so auto_start
+  ```
+* **`/etc/pam.d/login`** (TTY fallback) — add the matching `-auth`, `-session`, and `-password` lines:
+  ```pam
+  #%PAM-1.0
+
+  auth       requisite    pam_nologin.so
+  auth       include      system-local-login
+  -auth      optional     pam_oo7.so
+  account    include      system-local-login
+  session    include      system-local-login
+  -session   optional     pam_oo7.so auto_start
+  password   include      system-local-login
+  -password  optional     pam_oo7.so
+  ```
+* **`/etc/pam.d/passwd`** — keeps the keyring password automatically synced when changing your user password:
+  ```pam
+  #%PAM-1.0
+  auth		include		system-auth
+  account		include		system-auth
+  password	include		system-auth
+  -password	optional	pam_oo7.so
+  ```
+
+### 3. Verify
+Before logging out, validate PAM syntax:
+```bash
+dms auth validate --service greetd
+dms auth validate --service login
+```
+After logging back in through `dms-greeter`, verify `oo7-daemon` owns the bus and unlocked your keyring automatically:
+```bash
+busctl --user status org.freedesktop.secrets
+oo7-cli list-collections
+```
+
+### 4. Notes for Reinstalls & Password Changes
+* **Migrating drives:** Copy `~/.local/share/keyrings/` (preserving `0700`/`0600` permissions) to carry over saved tokens/secrets; if the new user login password matches the old one, `oo7` will unlock it automatically on first login.
+* **Changing your password later:** Run `passwd` as your normal logged-in user (not `sudo passwd <user>`), so PAM receives both old and new passwords and `oo7-daemon` can re-encrypt the keyring automatically.
+* **Biometrics / autologin caveat:** Fingerprint (`pam_fprintd`), U2F, and autologin do not pass a plaintext password to PAM, so `pam_oo7.so` cannot auto-unlock on those logins.

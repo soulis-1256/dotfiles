@@ -12,6 +12,7 @@ Modern, minimal, and keyboard-driven desktop configuration on **CachyOS / Arch L
 - **Dynamic Theming:** [Matugen](https://github.com/InioX/matugen) (Material You color generation)
 - **Terminal:** [Ghostty](https://ghostty.org)
 - **Shell:** Fish
+- **Secret Service:** [oo7](https://github.com/linux-credentials/oo7) (`oo7-daemon` + `pam_oo7.so`)
 - **Dotfiles Manager:** GNU Stow (Packages Architecture)
 
 ---
@@ -71,8 +72,9 @@ dotfiles/
    ```bash
    sudo pacman -S --needed stow git hyprland hyprlock xdg-desktop-portal-hyprland \
                            xdg-desktop-portal-gtk adw-gtk-theme breeze-icons \
-                           wl-clipboard cliphist ghostty fish dolphin
+                           wl-clipboard cliphist ghostty fish dolphin oo7
    ```
+   *(If `gnome-keyring` is preinstalled, remove it so `oo7` owns `org.freedesktop.secrets`, and wire `pam_oo7.so` into `/etc/pam.d/{greetd,login,passwd}` — see [`TIPS.md`](TIPS.md#7-secret-service--keyring-auto-unlock-oo7--greetd).)*
 
 ### 2. Clone the Repository
 
