@@ -246,8 +246,14 @@ local function fit_pip_window(w)
 	if ((tonumber(m.transform) or 0) % 2) == 1 then
 		mw, mh = mh, mw
 	end
+	local res_r = (m.reserved and m.reserved.right) or 0
 	local res_b = (m.reserved and m.reserved.bottom) or 0
-	local x = math.floor(m.x + (mw - nw) / 2)
+	local x
+	if cfg.margin_right ~= nil then
+		x = math.floor(m.x + mw - res_r - cfg.margin_right - nw)
+	else
+		x = math.floor(m.x + (mw - nw) / 2)
+	end
 	local y = math.floor(m.y + mh - res_b - (cfg.margin_bottom or 0) - nh)
 	hl.dispatch(hl.dsp.window.move({ x = x, y = y, relative = false, window = w }))
 end
