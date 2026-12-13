@@ -14,13 +14,13 @@ hl.window_rule({ match = { class = "^([sS]team.*)$" }, no_shadow = true, no_blur
 hl.window_rule({ match = { title = ".*[Pp]icture[- ][iI]n[- ][pP]icture.*" }, float = true, pin = true })
 
 -- DMS-RULE: id=dms_rule_9, name=
-hl.window_rule({ match = { class = "^(dev\\.duxlabs\\.shell|com\\.danklinux\\.dms)$", title = "^(Settings)$" }, float = true, size = { 1100, 700 } })
+hl.window_rule({ match = { class = "^(dev\\.duxlabs\\.shell|com\\.danklinux\\.dms)$", title = "^(Settings)$" }, float = true })
 
 -- DMS-RULE: id=dms_rule_10, name=
-hl.window_rule({ match = { class = "^(org\\.gnome\\.Loupe)$" }, float = true, size = { 1100, 700 } })
+hl.window_rule({ match = { class = "^(org\\.gnome\\.Loupe)$" }, float = true })
 
 -- DMS-RULE: id=dms_rule_11, name=
-hl.window_rule({ match = { class = "^(dev\\.duxlabs\\.files|dolphin|org\\.kde\\.dolphin|thunar|nemo|caja|pcmanfm.*|krusader|konqueror)$" }, float = true, size = { 1100, 700 } })
+hl.window_rule({ match = { class = "^(dev\\.duxlabs\\.files|dolphin|org\\.kde\\.dolphin|thunar|nemo|caja|pcmanfm.*|krusader|konqueror)$" }, float = true })
 
 -- DMS-RULE: id=dms-floating-windows, name=DMS Floating Windows
 hl.window_rule({ match = { class = "^(dev\\.duxlabs\\.shell|com\\.danklinux\\.dms)$" }, float = true })

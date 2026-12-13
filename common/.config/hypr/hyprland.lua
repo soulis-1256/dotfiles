@@ -173,7 +173,7 @@ hl.window_rule({ match = { class = "^(org\\.gnome\\.Calculator)$" }, float = tru
 hl.window_rule({ match = { class = "^(gnome-calculator)$" }, float = true })
 hl.window_rule({ match = { class = "^(galculator)$" }, float = true })
 hl.window_rule({ match = { class = "^(blueman-manager)$" }, float = true })
-hl.window_rule({ match = { class = "^(org\\.gnome\\.Nautilus)$" }, float = true, center = true, size = {1100, 700} })
+hl.window_rule({ match = { class = "^(org\\.gnome\\.Nautilus)$" }, float = true })
 hl.window_rule({ match = { class = "^(xdg-desktop-portal)$" }, float = true })
 hl.window_rule({
 	match = { title = ".*[Pp]icture[- ][iI]n[- ][pP]icture.*" },
@@ -264,8 +264,6 @@ hl.window_rule({ match = { class = "^(org\\.qbittorrent\\.qBittorrent|qbittorren
 hl.window_rule({
 	match = { class = "^(org\\.localsend\\.localsend_app|localsend_app|localsend)$" },
 	float = true,
-	center = true,
-	size = { 1100, 720 },
 })
 hl.layer_rule({ match = { namespace = "^(quickshell)$" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "^dms:.*" }, no_anim = true })
@@ -562,6 +560,7 @@ end
 
 require("dms.windowrules")
 require("dms.app-workspace-rules")
+require("dms.float-placement")
 require("dms.hyprbars-rules")
 
 

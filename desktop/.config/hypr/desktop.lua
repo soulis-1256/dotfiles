@@ -97,19 +97,10 @@ hl.window_rule({
 	monitor = "DP-1",
 })
 
--- 5. Pin Dux Settings to primary monitor DP-1 on Desktop
-hl.window_rule({
-	match = { class = "^(dev\\.duxlabs\\.shell|com\\.danklinux\\.dms)$", title = "^(Settings)$" },
-	monitor = "DP-1",
-})
+-- 5. Dux Settings / Loupe placement is handled monitor-agnostically by
+--    dms/float-placement.lua (main monitor = the one holding workspace 1).
 
--- 6. Pin Loupe Image Viewer to primary monitor DP-1 on Desktop
-hl.window_rule({
-	match = { class = "^(org\\.gnome\\.Loupe)$" },
-	monitor = "DP-1",
-})
-
--- 7. Disable Auto-HDR switching on fullscreen (DP-1 runs 8-bit SDR; Auto-HDR
+-- 6. Disable Auto-HDR switching on fullscreen (DP-1 runs 8-bit SDR; Auto-HDR
 --    triggers the 10-bit WCG warning on Brave Vulkan/WebGPU and breaks warm/night colors)
 hl.config({
 	render = {
