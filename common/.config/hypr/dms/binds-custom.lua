@@ -69,6 +69,9 @@ hl.bind("SUPER + F", toggle_floating, { description = "Toggle floating" })
 hl.unbind("SUPER + SHIFT + T")
 hl.bind("SUPER + SHIFT + T", toggle_floating, { description = "Toggle floating" })
 
+-- Free Ctrl+Shift+R for browser hard-reload (overrides DMS workspace-rename in binds.lua)
+hl.unbind("CTRL + SHIFT + R")
+
 local function has_monitor(name)
 	for _, m in ipairs(hl.get_monitors() or {}) do
 		if m.name == name then
@@ -572,7 +575,7 @@ hl.bind("SUPER + asciitilde", super_tilde_action, { description = "Terminal (or 
 
 -- Whitelisted keybinds active while any game/app holds a pointer constraint
 -- (entered/exited automatically by sync_game_submap in hyprland.lua). Everything
--- else (Super tap, Super+Q/E/F/W/V/space/L/P, Ctrl+Shift+R, Alt+Tab,
+-- else (Super tap, Super+Q/E/F/W/V/space/L/P, Alt+Tab,
 -- Super+LMB/RMB, etc.) is ignored while pointer-locked and automatically freed
 -- the instant the cursor unlocks (lobby, inventory, Esc menu, desktop).
 hl.define_submap("game_locked", function()
