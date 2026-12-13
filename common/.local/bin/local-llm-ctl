@@ -30,7 +30,8 @@ RUNNING_FILE = STATE_DIR / "running.json"
 TRANSITION_FILE = STATE_DIR / "transition.json"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
 GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
-GGUF_CACHE_VERSION = 5
+GGUF_CACHE_VERSION = 6
+DEFAULT_MTP_DRAFT_UBATCH = 256
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "models_dir": "~/models",
@@ -134,7 +135,9 @@ STANDARD_CTX_STEPS = [
     98304,
     131072,
     196608,
+    229376,
     262144,
+    307200,
 ]
 
 SPLIT_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
@@ -233,6 +236,7 @@ KEEP_SUFFIXES = (
     ".attention.sliding_window",
     ".attention.sliding_window_pattern",
     ".attention.recurrent_layers",
+    ".attention.indexer.key_length",
     ".num_loops",
 )
 
@@ -363,6 +367,7 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
 
             raw_tensors.sort(key=lambda x: x[0])
             dense_bytes = 0
+            token_embd_bytes = 0
             ple_bytes = 0
             moe_by_layer: dict[int, int] = {}
             ple_tensors: list[dict[str, Any]] = []
@@ -390,9 +395,12 @@ def parse_gguf_header(path: Path) -> dict[str, Any] | None:
                         dense_bytes += nbytes
                 else:
                     dense_bytes += nbytes
+                    if tname == "token_embd.weight":
+                        token_embd_bytes += nbytes
 
             meta["_n_tensors"] = int(n_tensors)
             meta["_dense_bytes"] = dense_bytes
+            meta["_token_embd_bytes"] = token_embd_bytes
             meta["_ple_bytes"] = ple_bytes
             meta["_moe_layers"] = [[lid, b] for lid, b in sorted(moe_by_layer.items())]
             if ple_tensors:
@@ -436,11 +444,11 @@ def get_gguf_meta_cached(path: Path, cache: dict[str, Any], dirty_flag: list[boo
 def probe_binary_caps(binary: str, cache: dict[str, Any], dirty_flag: list[bool]) -> dict[str, bool]:
     resolved = shutil.which(binary) or (binary if os.path.isfile(binary) else "")
     if not resolved:
-        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False}
+        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False, "draft_ubatch": False}
     try:
         st = Path(resolved).stat()
     except OSError:
-        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False}
+        return {"ple": False, "moe_cache": False, "lazy_mode": False, "load_mode": False, "draft_ubatch": False}
     bins = cache.setdefault("binaries", {})
     entry = bins.get(resolved)
     if (
@@ -457,6 +465,7 @@ def probe_binary_caps(binary: str, cache: dict[str, Any], dirty_flag: list[bool]
         "moe_cache": "--moe-cache-mib" in text,
         "lazy_mode": "--lazy-mode" in text,
         "load_mode": "--load-mode" in text,
+        "draft_ubatch": "--spec-draft-n-ubatch" in text,
     }
     if rc == 0 or text.strip():
         bins[resolved] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "caps": caps}
@@ -603,6 +612,16 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
         swa_fixed_elems *= num_loops
     eff_layers = phys_layers * num_loops
 
+    # Sparse-attention indexer K cache (1 shared head of width d_k per full-attention layer)
+    has_indexer = bool(meta.get(f"{p}attention.indexer.key_length"))
+    if has_indexer and full_layers > 0:
+        kv_elems_per_tok += full_layers * d_k
+
+    # MTP draft KV cache (uses same kv_quant via -ctkd/-ctvd)
+    if n_nextn > 0:
+        n_kv_mtp = head_val(head_kv, max(0, phys_layers - 1), head_val(head_count, max(0, phys_layers - 1), 1))
+        kv_elems_per_tok += n_nextn * (n_kv_mtp * (d_k + d_v) + (d_k if has_indexer else 0))
+
     n_ctx_train = int(meta.get(f"{p}context_length") or 32768)
     expert_count = int(meta.get(f"{p}expert_count") or 0)
     expert_used = int(meta.get(f"{p}expert_used_count") or 0)
@@ -617,6 +636,7 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
         "swa_window": swa_window,
         "kv_elems_per_tok": kv_elems_per_tok,
         "swa_fixed_elems": swa_fixed_elems,
+        "has_indexer": has_indexer,
         "n_ctx_train": n_ctx_train,
         "expert_count": expert_count,
         "expert_used": expert_used,
@@ -770,6 +790,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
 
             total_bytes = 0
             dense_bytes = 0
+            token_embd_bytes = 0
             moe_map: dict[int, int] = {}
             bundled_ple_rec: dict[str, Any] | None = None
             bundled_ple_tensor: dict[str, Any] | None = None
@@ -793,6 +814,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     }
                 else:
                     dense_bytes += int(smeta.get("_dense_bytes") or 0)
+                    token_embd_bytes += int(smeta.get("_token_embd_bytes") or 0)
                     for lid, lbytes in smeta.get("_moe_layers") or []:
                         moe_map[int(lid)] = moe_map.get(int(lid), 0) + int(lbytes)
                     if pt:
@@ -805,6 +827,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "meta": meta,
                     "bytes": total_bytes,
                     "dense_bytes": dense_bytes,
+                    "token_embd_bytes": token_embd_bytes,
                     "moe_layers": sorted(moe_map.items()),
                     "bundled_ple": bundled_ple_rec,
                     "bundled_ple_tensor": bundled_ple_tensor,
@@ -839,6 +862,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                         "meta": meta,
                         "bytes": fp.stat().st_size if fp.exists() else 0,
                         "dense_bytes": int(meta.get("_dense_bytes") or 0),
+                        "token_embd_bytes": int(meta.get("_token_embd_bytes") or 0),
                         "moe_layers": [(int(lid), int(b)) for lid, b in (meta.get("_moe_layers") or [])],
                         "bundled_ple": None,
                         "bundled_ple_tensor": pt,
@@ -866,6 +890,15 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             kv_arch = compute_kv_architecture(meta)
             ctx_steps, default_ctx = compute_ctx_steps_and_default(kv_arch, vram_total_gib, default_kv)
 
+            if isinstance(override.get("ctx_steps"), list):
+                ov_steps = sorted(
+                    set(int(x) for x in override["ctx_steps"] if isinstance(x, int) and 1024 <= x <= kv_arch["n_ctx_train"])
+                )
+                if ov_steps:
+                    ctx_steps = ov_steps
+                    if default_ctx not in ctx_steps:
+                        default_ctx = min(ctx_steps, key=lambda s: abs(s - default_ctx))
+
             if isinstance(override.get("default_ctx"), int):
                 ov_ctx = override["default_ctx"]
                 if ov_ctx not in ctx_steps and ov_ctx <= kv_arch["n_ctx_train"]:
@@ -885,6 +918,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "moe_cache": False,
                     "lazy_mode": False,
                     "load_mode": False,
+                    "draft_ubatch": False,
                 }
             bin_caps = bin_caps_memo[binary]
 
@@ -986,6 +1020,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "capabilities": caps,
                     "disk_gib": disk_gib,
                     "dense_bytes": entry["dense_bytes"],
+                    "token_embd_bytes": entry.get("token_embd_bytes", 0),
                     "moe_layers": entry["moe_layers"],
                     "has_ple": has_ple,
                     "has_bundled_engram": bundled_ple is not None,
@@ -1108,15 +1143,37 @@ def compute_moe_offload_plan(
     vram_free_gib = max(0.0, float(total_gib) - float(used_gib if used_gib is not None else 1.2))
 
     kv_arch = model["kv_arch"]
+    arch = str(kv_arch.get("architecture") or "")
     dense_gib = float(model.get("dense_bytes") or 0) / (1024**3)
+    token_embd_gib = float(model.get("token_embd_bytes") or 0) / (1024**3)
+    host_token_embd = arch == "qwen4exp" or bool(model.get("has_ple"))
+    gpu_dense_gib = max(0.0, dense_gib - (token_embd_gib if host_token_embd else 0.0))
+
     moe_total_gib = sum(b for _, b in moe_layers) / (1024**3)
     kv_gib = estimate_kv_gib(kv_arch, ctx, kv_quant)
-    mtp_kv_gib = 0.16 if int(kv_arch.get("nextn_layers") or 0) > 0 else 0.0
-    recurrent_gib = 0.004 * int(kv_arch.get("recurrent_layers") or 0)
-    compute_gib = 0.85
-    margin_gib = 0.95
+    n_nextn = int(kv_arch.get("nextn_layers") or 0)
+    h_nextn_gib = 0.065 if n_nextn > 0 else 0.0
+    rec_layers = int(kv_arch.get("recurrent_layers") or 0)
+    recurrent_gib = (0.0025 * rec_layers + 0.01) if rec_layers > 0 else 0.0
 
-    fixed_gib = dense_gib + kv_gib + mtp_kv_gib + recurrent_gib + compute_gib + margin_gib
+    ctx_k = ctx / 1024.0
+    if kv_arch.get("has_indexer"):
+        # Sparse-attention indexer compute workspace scales linearly with ctx * ubatch
+        main_comp_mib = max(280.0, 170.0 + 3.52 * ctx_k)
+        if n_nextn > 0:
+            if bin_caps.get("draft_ubatch"):
+                mtp_comp_mib = max(95.0, 26.0 + 1.02 * ctx_k)
+            else:
+                mtp_comp_mib = max(160.0, 70.0 + 4.00 * ctx_k)
+        else:
+            mtp_comp_mib = 0.0
+        compute_gib = (main_comp_mib + mtp_comp_mib) / 1024.0
+    else:
+        compute_gib = 0.85
+
+    margin_gib = 1.10
+
+    fixed_gib = gpu_dense_gib + kv_gib + h_nextn_gib + recurrent_gib + compute_gib + margin_gib
     if fixed_gib + moe_total_gib <= vram_free_gib:
         return None  # Fits completely in VRAM; standard --fit on is optimal
 
@@ -1147,16 +1204,17 @@ def compute_moe_offload_plan(
 
     ncmoe = max(1, first_gpu_layer)
     cpu_moe_gib = sum(lbytes for lid, lbytes in moe_layers if lid < ncmoe) / (1024**3)
+    host_dma_gib = cpu_moe_gib + (token_embd_gib if host_token_embd else 0.0)
 
     # Pinned host DMA (--load-mode none -> Vulkan_Host) is fastest when CPU experts fit inside
     # both GPU GTT (AMDGPU defaults to 50% of RAM) and available host RAM; otherwise use mmap
     # (--load-mode auto -> CPU_Mapped) so Vulkan doesn't hit GTT OOM / ErrorDeviceLost.
     gtt_total_gib = vram.get("gtt_total_gib")
-    gtt_ok = (gtt_total_gib is None) or (cpu_moe_gib <= float(gtt_total_gib) - 1.5)
+    gtt_ok = (gtt_total_gib is None) or (host_dma_gib <= float(gtt_total_gib) - 1.5)
     ram_avail_gib = (ram or {}).get("avail_gib")
     ram_total_gib = (ram or {}).get("total_gib")
     ram_budget = ram_avail_gib if ram_avail_gib is not None else ((float(ram_total_gib) * 0.7) if ram_total_gib else None)
-    ram_ok = (ram_budget is None) or (cpu_moe_gib <= float(ram_budget) - 3.0)
+    ram_ok = (ram_budget is None) or (host_dma_gib <= float(ram_budget) - 3.0)
     load_mode = "none" if (gtt_ok and ram_ok) else "auto"
 
     return {
@@ -1230,6 +1288,12 @@ def build_command(
             cmd.extend(["--spec-type", spec_type, "--spec-draft-n-max", "2"])
     elif model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
         cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"])
+        if not has_flag("-ctkd", "--spec-draft-type-k", "--cache-type-k-draft"):
+            cmd.extend(["-ctkd", kv])
+        if not has_flag("-ctvd", "--spec-draft-type-v", "--cache-type-v-draft"):
+            cmd.extend(["-ctvd", kv])
+        if bin_caps.get("draft_ubatch") and not has_flag("--spec-draft-n-ubatch"):
+            cmd.extend(["--spec-draft-n-ubatch", str(DEFAULT_MTP_DRAFT_UBATCH)])
 
     moe_plan: dict[str, Any] | None = None
     manual_offload = has_flag("-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ot", "--override-tensor", "-fit", "--fit")
@@ -2062,12 +2126,19 @@ def sync_pi_models(
 
         active_pi_model_id = ""
 
+        def compute_pi_max_tokens(ctx_val: int, is_reasoning: bool) -> int:
+            ratio = 0.75 if is_reasoning else 0.50
+            raw = int(ctx_val * ratio)
+            aligned = (raw // 1024) * 1024
+            return max(4096, min(ctx_val - 1024 if ctx_val > 4096 else ctx_val, aligned or raw))
+
         for idx, group in existing_groups.items():
             rep = pick_rep(group)
             mset = get_model_settings(rep, state)
             entry = existing_entries[idx]
             ctx = int(mset["ctx"])
-            max_toks = min(65536, max(4096, ctx // 2))
+            is_reasoning = bool((rep.get("thinking") or {}).get("reasoning")) or bool(entry.get("reasoning"))
+            max_toks = compute_pi_max_tokens(ctx, is_reasoning)
             new_name = format_display_name(rep, mset)
             new_input = ["text", "image"] if rep.get("mmproj_path") else ["text"]
 
@@ -2111,8 +2182,8 @@ def sync_pi_models(
             rep = pick_rep(group)
             mset = get_model_settings(rep, state)
             ctx = int(mset["ctx"])
-            max_toks = min(65536, max(4096, ctx // 2))
             reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
+            max_toks = compute_pi_max_tokens(ctx, reasoning)
             new_entry: dict[str, Any] = {
                 "id": fam,
                 "name": format_display_name(rep, mset),
