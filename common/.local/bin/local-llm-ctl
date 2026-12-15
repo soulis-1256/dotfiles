@@ -30,7 +30,7 @@ RUNNING_FILE = STATE_DIR / "running.json"
 TRANSITION_FILE = STATE_DIR / "transition.json"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
 GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
-GGUF_CACHE_VERSION = 6
+GGUF_CACHE_VERSION = 7
 DEFAULT_MTP_DRAFT_UBATCH = 256
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -238,6 +238,10 @@ KEEP_SUFFIXES = (
     ".attention.recurrent_layers",
     ".attention.indexer.key_length",
     ".num_loops",
+    ".loop.start",
+    ".loop.end",
+    ".loop.count",
+    ".loop.varying",
 )
 
 KEEP_GENERAL = {
@@ -546,9 +550,26 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
     n_layer = int(n_layer_raw) if isinstance(n_layer_raw, (int, float)) and n_layer_raw > 0 else 0
     n_nextn = int(meta.get(f"{p}nextn_predict_layers") or 0)
     phys_layers = max(1, n_layer - n_nextn) if n_layer > 0 else 0
-    num_loops = int(meta.get(f"{p}num_loops") or 1)
-    if num_loops < 1:
-        num_loops = 1
+
+    loop_count_raw = meta.get(f"{p}loop.count")
+    loop_start_raw = meta.get(f"{p}loop.start")
+    loop_end_raw = meta.get(f"{p}loop.end")
+    has_loop_range = (
+        isinstance(loop_count_raw, (int, float))
+        and int(loop_count_raw) > 1
+        and isinstance(loop_start_raw, (int, float))
+        and isinstance(loop_end_raw, (int, float))
+    )
+    if has_loop_range:
+        loop_start = max(0, int(loop_start_raw))
+        loop_end = min(phys_layers, int(loop_end_raw))
+        loop_count = int(loop_count_raw)
+        num_loops = loop_count
+    else:
+        loop_start = 0
+        loop_end = phys_layers
+        loop_count = max(1, int(meta.get(f"{p}num_loops") or 1))
+        num_loops = loop_count
 
     head_count = meta.get(f"{p}attention.head_count")
     head_kv = meta.get(f"{p}attention.head_count_kv")
@@ -578,39 +599,34 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
     recurrent_layers = 0
     kv_elems_per_tok = 0
     swa_fixed_elems = 0
+    eff_layers = 0
 
     for i in range(phys_layers):
+        mult = loop_count if (loop_start <= i < loop_end) else 1
+        eff_layers += mult
         n_kv_i = head_val(head_kv, i, head_val(head_count, i, 1))
         if isinstance(recurrent, list) and i < len(recurrent) and bool(recurrent[i]):
-            recurrent_layers += 1
+            recurrent_layers += mult
         elif isinstance(swa_pattern, list) and i < len(swa_pattern) and bool(swa_pattern[i]):
-            swa_layers += 1
+            swa_layers += mult
             if swa_window > 0:
-                swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+                swa_fixed_elems += mult * n_kv_i * (d_k_swa + d_v_swa) * swa_window
         elif isinstance(full_interval, int) and full_interval > 1 and not isinstance(recurrent, list) and not isinstance(swa_pattern, list):
             if (i + 1) % full_interval == 0:
-                full_layers += 1
-                kv_elems_per_tok += n_kv_i * (d_k + d_v)
+                full_layers += mult
+                kv_elems_per_tok += mult * n_kv_i * (d_k + d_v)
             else:
                 if swa_window > 0:
-                    swa_layers += 1
-                    swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+                    swa_layers += mult
+                    swa_fixed_elems += mult * n_kv_i * (d_k_swa + d_v_swa) * swa_window
                 else:
-                    recurrent_layers += 1
+                    recurrent_layers += mult
         elif swa_window > 0 and not isinstance(swa_pattern, list):
-            swa_layers += 1
-            swa_fixed_elems += n_kv_i * (d_k_swa + d_v_swa) * swa_window
+            swa_layers += mult
+            swa_fixed_elems += mult * n_kv_i * (d_k_swa + d_v_swa) * swa_window
         else:
-            full_layers += 1
-            kv_elems_per_tok += n_kv_i * (d_k + d_v)
-
-    if num_loops > 1:
-        full_layers *= num_loops
-        swa_layers *= num_loops
-        recurrent_layers *= num_loops
-        kv_elems_per_tok *= num_loops
-        swa_fixed_elems *= num_loops
-    eff_layers = phys_layers * num_loops
+            full_layers += mult
+            kv_elems_per_tok += mult * n_kv_i * (d_k + d_v)
 
     # Sparse-attention indexer K cache (1 shared head of width d_k per full-attention layer)
     has_indexer = bool(meta.get(f"{p}attention.indexer.key_length"))
@@ -630,6 +646,8 @@ def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
         "architecture": arch,
         "total_layers": eff_layers,
         "num_loops": num_loops,
+        "loop_start": loop_start if has_loop_range else 0,
+        "loop_end": loop_end if has_loop_range else 0,
         "full_attn_layers": full_layers,
         "swa_layers": swa_layers,
         "recurrent_layers": recurrent_layers,
@@ -969,8 +987,13 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             total_bytes = entry["bytes"]
             if mmproj_path and mmproj_path.exists():
                 total_bytes += mmproj_path.stat().st_size
-            if draft_entry and draft_entry[0].exists():
-                total_bytes += draft_entry[0].stat().st_size
+            draft_bytes = 0
+            draft_kv_arch = None
+            if draft_entry:
+                if draft_entry[0].exists():
+                    draft_bytes = draft_entry[0].stat().st_size
+                    total_bytes += draft_bytes
+                draft_kv_arch = compute_kv_architecture(draft_entry[1])
             disk_gib = round(total_bytes / (1024**3), 1)
 
             caps: list[str] = []
@@ -1029,7 +1052,9 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "mmproj_path": str(mmproj_path) if mmproj_path else "",
                     "draft_path": str(draft_entry[0]) if draft_entry else "",
                     "draft_arch": str(draft_entry[1].get("general.architecture") or "") if draft_entry else "",
-                    "loras": [{"path": str(lp), "name": lp.name} for lp in lora_paths],
+                    "draft_bytes": draft_bytes,
+                    "draft_kv_arch": draft_kv_arch,
+                    "loras": [{"path": str(lp), "name": lp.name, "bytes": lp.stat().st_size if lp.exists() else 0} for lp in lora_paths],
                     "default_lora": bool(override.get("default_lora", len(lora_paths) > 0)),
                     "kv_arch": kv_arch,
                     "ctx_steps": ctx_steps,
@@ -1124,12 +1149,29 @@ def estimate_kv_gib(kv_arch: dict[str, Any], ctx: int, kv_quant: str) -> float:
     return round(total_bytes / (1024**3), 2)
 
 
+def estimate_draft_vram_gib(model: dict[str, Any], ctx: int, kv_quant: str) -> float:
+    """Estimate VRAM consumed by a sibling draft/dspark model (weights + KV + workspace)."""
+    if not model.get("draft_path"):
+        return 0.0
+    weights_gib = float(model.get("draft_bytes") or 0) / (1024**3)
+    draft_kv = model.get("draft_kv_arch")
+    kv_gib = estimate_kv_gib(draft_kv, ctx, kv_quant) if isinstance(draft_kv, dict) else 0.0
+    bin_caps = model.get("bin_caps") or {}
+    if model.get("draft_arch") == "dflash":
+        # With --spec-draft-n-ubatch 256: ~394 MiB compute + ~72 MiB target-feature buffer
+        overhead_gib = 0.46 if bin_caps.get("draft_ubatch") else 0.85
+    else:
+        overhead_gib = 0.25 if bin_caps.get("draft_ubatch") else 0.45
+    return weights_gib + kv_gib + overhead_gib
+
+
 def compute_moe_offload_plan(
     model: dict[str, Any],
     ctx: int,
     kv_quant: str,
     vram: dict[str, Any],
     ram: dict[str, Any] | None = None,
+    lora_bytes: int = 0,
 ) -> dict[str, Any] | None:
     """For overflowing MoE models, compute exact -ncmoe, --moe-cache-mib, and --load-mode."""
     moe_layers: list[tuple[int, int]] = model.get("moe_layers") or []
@@ -1146,15 +1188,22 @@ def compute_moe_offload_plan(
     arch = str(kv_arch.get("architecture") or "")
     dense_gib = float(model.get("dense_bytes") or 0) / (1024**3)
     token_embd_gib = float(model.get("token_embd_bytes") or 0) / (1024**3)
-    host_token_embd = arch == "qwen4exp" or bool(model.get("has_ple"))
+    # Architectures whose token_embd stays on CPU/host by default in llama.cpp
+    host_token_embd = arch in ("qwen4exp", "inkling2_loop", "inkling2") or bool(model.get("has_ple"))
     gpu_dense_gib = max(0.0, dense_gib - (token_embd_gib if host_token_embd else 0.0))
 
     moe_total_gib = sum(b for _, b in moe_layers) / (1024**3)
     kv_gib = estimate_kv_gib(kv_arch, ctx, kv_quant)
+    draft_vram_gib = estimate_draft_vram_gib(model, ctx, kv_quant)
+    lora_gib = float(lora_bytes) / (1024**3) if lora_bytes > 0 else 0.0
     n_nextn = int(kv_arch.get("nextn_layers") or 0)
     h_nextn_gib = 0.065 if n_nextn > 0 else 0.0
     rec_layers = int(kv_arch.get("recurrent_layers") or 0)
     recurrent_gib = (0.0025 * rec_layers + 0.01) if rec_layers > 0 else 0.0
+    loop_count = int(kv_arch.get("num_loops") or 1)
+    loop_start = int(kv_arch.get("loop_start") or 0)
+    loop_end = int(kv_arch.get("loop_end") or 0)
+    has_loop_range = loop_count > 1 and loop_end > loop_start
 
     ctx_k = ctx / 1024.0
     if kv_arch.get("has_indexer"):
@@ -1168,41 +1217,78 @@ def compute_moe_offload_plan(
         else:
             mtp_comp_mib = 0.0
         compute_gib = (main_comp_mib + mtp_comp_mib) / 1024.0
-    else:
+        fit_compute_gib = compute_gib
+        ubatch = 1024
+    elif has_loop_range:
+        # Looped SWA models (e.g. inkling2_loop) have ~550 MiB compute fully on GPU, ~830 MiB with -ncmoe at -ub 512
+        fit_compute_gib = 0.60
         compute_gib = 0.85
+        ubatch = 512
+    else:
+        fit_compute_gib = 0.85
+        compute_gib = 0.85
+        ubatch = 1024
 
-    margin_gib = 1.10
-
-    fixed_gib = gpu_dense_gib + kv_gib + h_nextn_gib + recurrent_gib + compute_gib + margin_gib
-    if fixed_gib + moe_total_gib <= vram_free_gib:
+    fit_margin_gib = 0.75 if has_loop_range else 1.10
+    base_fixed_gib = gpu_dense_gib + kv_gib + draft_vram_gib + lora_gib + h_nextn_gib + recurrent_gib
+    if base_fixed_gib + fit_compute_gib + fit_margin_gib + moe_total_gib <= vram_free_gib:
         return None  # Fits completely in VRAM; standard --fit on is optimal
 
+    margin_gib = 0.85 if has_loop_range else 1.10
+    fixed_gib = base_fixed_gib + compute_gib + margin_gib
     moe_budget_gib = vram_free_gib - fixed_gib
     if moe_budget_gib < 2.5:
         return None  # Very tight VRAM; fall back to llama.cpp --fit
 
-    # Reserve ~35% of MoE VRAM budget for GPU hot-expert LRU cache (clamped 2048..6144 MiB)
-    raw_cache_mib = moe_budget_gib * 1024.0 * 0.35
-    max_cache_mib = min(6144.0, moe_budget_gib * 1024.0 * 0.50)
-    cache_mib = int(round(min(max_cache_mib, max(2048.0, raw_cache_mib)) / 256.0) * 256)
-    pinned_budget_bytes = int((moe_budget_gib * 1024.0 - cache_mib) * (1024**2))
-
-    # Walk MoE layers from back to front so tail layers (and any trailing MTP layer) stay pinned on GPU
-    pinned_bytes = 0
-    first_gpu_layer = moe_layers[-1][0] + 1
-    for lid, lbytes in reversed(moe_layers):
-        if pinned_bytes + lbytes <= pinned_budget_bytes:
-            pinned_bytes += lbytes
-            first_gpu_layer = lid
+    # For looped architectures (e.g. inkling2_loop), keep all looped layers [loop_start..loop_end)
+    # pinned on GPU whenever possible: offloading looped layers with --moe-cache-mib multiplies
+    # host-expert registration by loop_count and inflates Vulkan compute scratch by ~2.5 GiB.
+    if has_loop_range and loop_start > 0:
+        non_prefix_gib = sum(b for lid, b in moe_layers if lid >= loop_start) / (1024**3)
+        prefix_gib = sum(b for lid, b in moe_layers if lid < loop_start) / (1024**3)
+        if non_prefix_gib <= moe_budget_gib:
+            # Pin all looped + tail layers; offload only cheap 1x prefix layers with MoE LRU cache
+            ncmoe = loop_start
+            avail_cache_mib = max(0.0, (moe_budget_gib - non_prefix_gib) * 1024.0)
+            max_useful_mib = min(6144.0, prefix_gib * 1024.0 * 0.75)
+            cache_mib = int(min(avail_cache_mib, max_useful_mib) // 256) * 256
         else:
-            break
+            # Must spill into looped layers: skip --moe-cache-mib to avoid the ~2.5 GiB compute explosion
+            # and pin as many tail/looped layers as possible while streaming spilled layers via host DMA.
+            pinned_budget_bytes = int(moe_budget_gib * (1024**3))
+            pinned_bytes = 0
+            first_gpu_layer = moe_layers[-1][0] + 1
+            for lid, lbytes in reversed(moe_layers):
+                if pinned_bytes + lbytes <= pinned_budget_bytes:
+                    pinned_bytes += lbytes
+                    first_gpu_layer = lid
+                else:
+                    break
+            ncmoe = max(1, first_gpu_layer)
+            cache_mib = 0
+    else:
+        # Reserve ~35% of MoE VRAM budget for GPU hot-expert LRU cache (clamped 2048..6144 MiB)
+        raw_cache_mib = moe_budget_gib * 1024.0 * 0.35
+        max_cache_mib = min(6144.0, moe_budget_gib * 1024.0 * 0.50)
+        cache_mib = int(round(min(max_cache_mib, max(2048.0, raw_cache_mib)) / 256.0) * 256)
+        pinned_budget_bytes = int((moe_budget_gib * 1024.0 - cache_mib) * (1024**2))
 
-    # Give any leftover sub-layer VRAM headroom back to the GPU MoE LRU cache
-    leftover_mib = max(0.0, (pinned_budget_bytes - pinned_bytes) / (1024**2))
-    total_cache_mib = min(6144.0, cache_mib + leftover_mib)
-    cache_mib = max(2048, int(total_cache_mib // 256) * 256)
+        # Walk MoE layers from back to front so tail layers (and any trailing MTP layer) stay pinned on GPU
+        pinned_bytes = 0
+        first_gpu_layer = moe_layers[-1][0] + 1
+        for lid, lbytes in reversed(moe_layers):
+            if pinned_bytes + lbytes <= pinned_budget_bytes:
+                pinned_bytes += lbytes
+                first_gpu_layer = lid
+            else:
+                break
 
-    ncmoe = max(1, first_gpu_layer)
+        # Give any leftover sub-layer VRAM headroom back to the GPU MoE LRU cache
+        leftover_mib = max(0.0, (pinned_budget_bytes - pinned_bytes) / (1024**2))
+        total_cache_mib = min(6144.0, cache_mib + leftover_mib)
+        cache_mib = max(2048, int(total_cache_mib // 256) * 256)
+        ncmoe = max(1, first_gpu_layer)
+
     cpu_moe_gib = sum(lbytes for lid, lbytes in moe_layers if lid < ncmoe) / (1024**3)
     host_dma_gib = cpu_moe_gib + (token_embd_gib if host_token_embd else 0.0)
 
@@ -1222,6 +1308,7 @@ def compute_moe_offload_plan(
         "moe_cache_mib": cache_mib,
         "load_mode": load_mode,
         "cpu_moe_gib": round(cpu_moe_gib, 1),
+        "ubatch": ubatch,
     }
 
 
@@ -1286,6 +1373,8 @@ def build_command(
         if not has_flag("--spec-type"):
             spec_type = "draft-dspark" if model.get("draft_arch") == "dflash" else "draft-simple"
             cmd.extend(["--spec-type", spec_type, "--spec-draft-n-max", "2"])
+        if bin_caps.get("draft_ubatch") and not has_flag("--spec-draft-n-ubatch"):
+            cmd.extend(["--spec-draft-n-ubatch", str(DEFAULT_MTP_DRAFT_UBATCH)])
     elif model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
         cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"])
         if not has_flag("-ctkd", "--spec-draft-type-k", "--cache-type-k-draft"):
@@ -1295,19 +1384,29 @@ def build_command(
         if bin_caps.get("draft_ubatch") and not has_flag("--spec-draft-n-ubatch"):
             cmd.extend(["--spec-draft-n-ubatch", str(DEFAULT_MTP_DRAFT_UBATCH)])
 
+    active_lora_bytes = 0
+    if mset.get("use_lora") and mset.get("lora_path"):
+        for lr in model.get("loras") or []:
+            if lr.get("path") == mset["lora_path"]:
+                active_lora_bytes = int(lr.get("bytes") or 0)
+                break
+
     moe_plan: dict[str, Any] | None = None
     manual_offload = has_flag("-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ot", "--override-tensor", "-fit", "--fit")
     if model.get("use_fit", True) and not manual_offload and vram is not None:
-        moe_plan = compute_moe_offload_plan(model, ctx, kv, vram, ram)
+        moe_plan = compute_moe_offload_plan(model, ctx, kv, vram, ram, lora_bytes=active_lora_bytes)
 
     if moe_plan is not None:
+        if not has_flag("-fit", "--fit"):
+            cmd.extend(["--fit", "off"])
         if not has_flag("-ngl", "--n-gpu-layers"):
             cmd.extend(["-ngl", "99"])
         cmd.extend(["-ncmoe", str(moe_plan["ncmoe"])])
-        if not has_flag("--moe-cache-mib"):
-            cmd.extend(["--moe-cache-mib", str(moe_plan["moe_cache_mib"])])
-        if not has_flag("--moe-cache-cpu-share"):
-            cmd.extend(["--moe-cache-cpu-share", "0.0"])
+        if int(moe_plan.get("moe_cache_mib") or 0) > 0:
+            if not has_flag("--moe-cache-mib"):
+                cmd.extend(["--moe-cache-mib", str(moe_plan["moe_cache_mib"])])
+            if not has_flag("--moe-cache-cpu-share"):
+                cmd.extend(["--moe-cache-cpu-share", "0.0"])
         if bin_caps.get("load_mode") and not has_flag("-lm", "--load-mode"):
             cmd.extend(["--load-mode", str(moe_plan["load_mode"])])
         if model.get("has_ple"):
@@ -1315,14 +1414,18 @@ def build_command(
                 cmd.extend(["--lazy-mode", "on"])
             cmd.extend(["-ot", "per_layer_token_embd=CPU"])
         if not has_flag("-ub", "--ubatch-size"):
-            cmd.extend(["-ub", "1024"])
+            cmd.extend(["-ub", str(moe_plan.get("ubatch", 1024))])
     else:
         if model.get("has_ple") and bin_caps.get("lazy_mode") and not has_flag("-lzm", "--lazy-mode"):
             cmd.extend(["--lazy-mode", "on"])
         if model.get("use_fit", True) and not has_flag("-fit", "--fit"):
             cmd.extend(["--fit", "on"])
             if not has_flag("-fitt", "--fit-target"):
-                cmd.extend(["--fit-target", "1024"])
+                # llama-server --fit cannot measure dflash/dspark draft contexts, so reserve extra headroom
+                fit_target_mib = 768 if model.get("draft_path") else 1024
+                if model.get("draft_path") and not has_flag("-md", "--model-draft"):
+                    fit_target_mib += int(round(estimate_draft_vram_gib(model, ctx, kv) * 1024))
+                cmd.extend(["--fit-target", str(fit_target_mib)])
 
     # Apply GGUF-embedded sampling defaults if not overridden
     samp = model.get("sampling") or {}
@@ -2449,7 +2552,8 @@ def cmd_serve(_args: argparse.Namespace) -> int:
     tags = [f"ctx={format_ctx_short(mset['ctx'])}", f"kv={mset['kv_quant']}"]
     if moe_plan:
         tags.append(f"ncmoe={moe_plan['ncmoe']}")
-        tags.append(f"moe_cache={moe_plan['moe_cache_mib']}M")
+        if int(moe_plan.get("moe_cache_mib") or 0) > 0:
+            tags.append(f"moe_cache={moe_plan['moe_cache_mib']}M")
         tags.append(f"load={moe_plan['load_mode']}")
     if mset.get("engram_path"):
         engram_match = next((e for e in model.get("engrams", []) if e["path"] == mset["engram_path"]), None)
