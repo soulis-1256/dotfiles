@@ -49,6 +49,7 @@ keybind = shift+enter=text:\n
 
 # Rando stuff
 gtk-single-instance = true
+linux-cgroup = never
 
 # Dux color generation
 theme = dankcolors
