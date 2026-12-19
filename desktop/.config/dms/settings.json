@@ -175,6 +175,7 @@
   },
   "networkPreference": "wifi",
   "iconThemeDark": "Papirus-Dark",
+  "iconFolderRecolor": true,
   "cursorSettings": {
     "theme": "System Default",
     "size": 24,
@@ -824,7 +825,7 @@
   "centeringMode": "geometric",
   "matugenSeedColor": "#ff0000",
   "matugenContrast": -0.74,
-  "interfaceStyle": "expressive",
+  "interfaceStyle": "classic",
   "density": "comfortable",
   "hyprlandWobbleEnabled": false,
   "hyprlandBlurProportional": false,
