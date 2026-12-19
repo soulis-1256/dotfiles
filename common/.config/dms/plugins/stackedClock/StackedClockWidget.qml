@@ -228,7 +228,6 @@ PluginComponent {
                 ClockContent {
                     id: vClock
                     vertical: true
-                    segmented: false
                     displayMode: root.displayMode
                     fontSize: root.baseFontSize
                     availableWidth: root.widgetThickness

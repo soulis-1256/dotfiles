@@ -2,7 +2,7 @@
 +++ b/Modules/WorkspaceOverlays/HyprlandOverview.qml
 @@ -10,6 +10,15 @@
      id: overviewScope
- 
+
      property bool overviewOpen: false
 +    property var invokedMonitorId: null
 +
@@ -13,7 +13,7 @@
 +            invokedMonitorId = null;
 +        }
 +    }
- 
+
      Binding {
          target: HyprlandService
 @@ -31,6 +40,7 @@
@@ -22,16 +22,16 @@
                  property bool monitorIsFocused: (Hyprland.focusedMonitor?.id == monitor?.id)
 +                readonly property bool isInvokedMonitor: (overviewScope.invokedMonitorId !== null) ? (root.monitor?.id === overviewScope.invokedMonitorId) : root.monitorIsFocused
                  property bool grabArmed: false
- 
+
                  function rearmGrab() {
 @@ -39,7 +49,7 @@
                  }
- 
+
                  screen: modelData
 -                visible: overviewScope.overviewOpen
 +                visible: overviewScope.overviewOpen && isInvokedMonitor
                  color: "transparent"
- 
+
                  WlrLayershell.namespace: "dms:workspace-overview"
 @@ -48,7 +58,7 @@
                  WlrLayershell.keyboardFocus: {
@@ -50,41 +50,26 @@
 +                    active: root.grabArmed && root.monitorIsFocused && root.visible && !PopoutManager.screenshotActive
                      onCleared: overviewScope.overviewOpen = false
                  }
- 
-@@ -183,6 +193,10 @@
-                             sourceComponent: OverviewWidget {
-                                 panelWindow: root
-                                 overviewOpen: overviewScope.overviewOpen
-+                                onRequestClose: {
-+                                    overviewScope.overviewOpen = false;
-+                                    closeTimer.restart();
-+                                }
-                             }
-                         }
-                     }
-@@ -267,7 +281,7 @@
+
+@@ -257,11 +267,10 @@
                  Connections {
                      target: overviewScope
                      function onOverviewOpenChanged() {
--                        if (overviewScope.overviewOpen) {
-+                        if (overviewScope.overviewOpen && root.isInvokedMonitor) {
-                             closeTimer.stop();
-                             root.visible = true;
-                             Qt.callLater(() => focusScope.forceActiveFocus());
+-                        if (!overviewScope.overviewOpen) {
++                        if (!overviewScope.overviewOpen || !root.isInvokedMonitor) {
+                             root.grabArmed = false;
+                             return;
+                         }
+-                        root.visible = true;
+                         Qt.callLater(() => focusScope.forceActiveFocus());
+                     }
+                 }
 --- a/Modules/WorkspaceOverlays/OverviewWidget.qml
 +++ b/Modules/WorkspaceOverlays/OverviewWidget.qml
-@@ -11,6 +11,7 @@
-     readonly property var log: Log.scoped("OverviewWidget")
-     required property var panelWindow
-     required property bool overviewOpen
-+    signal requestClose()
-     readonly property HyprlandMonitor monitor: Hyprland.monitorFor(panelWindow.screen)
-     readonly property real dpr: CompositorService.getScreenScale(panelWindow.screen)
-     readonly property int workspacesShown: SettingsData.overviewRows * SettingsData.overviewColumns
-@@ -110,7 +111,17 @@
+@@ -112,7 +112,17 @@
      readonly property int maxWorkspaceId: displayedWorkspaceIds.length > 0 ? displayedWorkspaceIds[displayedWorkspaceIds.length - 1] : workspacesShown
      readonly property int displayWorkspaceCount: displayedWorkspaceIds.length
- 
+
 -    readonly property int effectiveColumns: SettingsData.overviewColumns
 +    readonly property bool isPortrait: monitorPhysicalHeight > monitorPhysicalWidth
 +    readonly property int effectiveColumns: {
@@ -97,12 +82,12 @@
 +        }
 +        return Math.min(SettingsData.overviewColumns, Math.max(count, 1));
 +    }
- 
+
      function getWorkspaceMonitorName(workspaceId) {
          if (!allWorkspaces || !workspaceId)
-@@ -188,11 +199,24 @@
+@@ -190,11 +200,24 @@
      }
- 
+
      property bool monitorIsFocused: monitor?.focused ?? false
 -    property real scale: SettingsData.overviewScale
 -    property color activeBorderColor: Theme.primary
@@ -127,11 +112,11 @@
 +    property color activeBorderColor: Theme.primary
      property real workspaceImplicitWidth: monitorPhysicalWidth * root.scale
      property real workspaceImplicitHeight: monitorPhysicalHeight * root.scale
- 
-@@ -216,14 +240,32 @@
+
+@@ -218,14 +241,32 @@
                  "height": 0
              };
- 
+
 +        const numRows = Math.ceil(ids.length / columns);
 +        const availH = (monitorPhysicalHeight - 160 - workspaceSpacing * (numRows - 1)) / numRows;
 +        const availW = (monitorPhysicalWidth - 80 - workspaceSpacing * (columns - 1)) / columns;
@@ -163,16 +148,7 @@
                  };
              }));
          }
-@@ -349,7 +391,7 @@
-                         acceptedButtons: Qt.LeftButton
-                         onClicked: {
-                             if (root.draggingTargetWorkspace === -1) {
--                                root.overviewOpen = false;
-+                                root.requestClose();
-                                 HyprlandService.focusWorkspace(workspace.workspaceValue);
-                             }
-                         }
-@@ -393,7 +435,7 @@
+@@ -395,7 +436,7 @@
                              const result = [];
                              for (const workspace of workspaces) {
                                  const wsId = workspace?.id ?? -1;
@@ -181,9 +157,9 @@
                                      const toplevels = workspace?.toplevels?.values || [];
                                      for (const toplevel of toplevels) {
                                          result.push(toplevel);
-@@ -463,7 +505,8 @@
+@@ -465,7 +506,8 @@
                              root.draggingTargetWorkspace = -1;
- 
+
                              if (targetWorkspace !== -1 && targetWorkspace !== windowData?.workspace.id) {
 -                                HyprlandService.moveToWorkspace(targetWorkspace, windowData?.address, false);
 +                                HyprlandService.moveToWorkspace(targetWorkspace, windowData?.address, true);
@@ -191,12 +167,3 @@
                                  Qt.callLater(() => {
                                      Hyprland.refreshToplevels();
                                      Hyprland.refreshWorkspaces();
-@@ -482,7 +525,7 @@
-                             if (!windowData || !windowData.address)
-                                 return;
-                             if (event.button === Qt.LeftButton) {
--                                root.overviewOpen = false;
-+                                root.requestClose();
-                                 HyprlandService.focusWindow(windowData.address);
-                                 event.accepted = true;
-                             } else if (event.button === Qt.MiddleButton) {

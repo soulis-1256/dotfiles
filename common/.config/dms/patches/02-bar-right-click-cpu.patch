@@ -1,71 +1,52 @@
 --- a/Modules/DBar/DBarBody.qml
 +++ b/Modules/DBar/DBarBody.qml
-@@ -189,6 +189,10 @@
-         case "settings":
-             PopoutService.toggleSettings();
+@@ -219,6 +219,10 @@
+             PopoutManager.dismissAllForScreen(screenName);
+             BarWidgetService.startBarEdit(_barId, screenName);
              return true;
 +        case "cpu":
 +        case "cpu-widget":
 +        case "processlist":
 +            return triggerCpuWidgetCentered();
-         }
+         case "toggle-mute":
+             if (!AudioService.sink?.audio)
+                 return false;
+@@ -228,12 +232,32 @@
          return false;
      }
-@@ -196,11 +200,51 @@
-     function handleEmptyBarClick(button, clickItem, clickX, clickY) {
-         if (button === Qt.MiddleButton)
-             return runBarClickAction(barConfig?.middleClickAction ?? "none", clickItem, clickX, clickY);
--        if (button === Qt.RightButton)
--            return runBarClickAction(barConfig?.rightClickAction ?? "none", clickItem, clickX, clickY);
-+        if (button === Qt.RightButton) {
-+            const action = barConfig?.rightClickAction ?? "none";
-+            if (action !== "none")
-+                return runBarClickAction(action, clickItem, clickX, clickY);
-+            return triggerCpuWidgetCentered();
-+        }
-         return false;
-     }
- 
+
 +    function triggerCpuWidgetCentered() {
 +        const loader = PopoutService.processListPopoutLoader;
-+        if (!loader)
++        if (!loader || !screen)
 +            return false;
 +        loader.active = true;
-+
-+        const popout = PopoutService.processListPopout ?? loader.item;
-+        if (!popout) {
-+            const conn = loader.loaded.connect(() => {
-+                conn.disconnect();
-+                triggerCpuWidgetCentered();
-+            });
-+            return true;
-+        }
-+
-+        const effectiveBarConfig = barConfig;
-+        const targetScreen = screen;
-+        const targetWidth = targetScreen?.width || 0;
-+        const targetHeight = targetScreen?.height || 0;
-+
-+        if (popout.setBarContext)
-+            popout.setBarContext(-1, 0);
-+
-+        if (popout.setTriggerPosition) {
-+            popout.setTriggerPosition(targetWidth / 2, targetHeight / 2, 0, "center", targetScreen, -1, 0, 0, effectiveBarConfig, null);
-+        }
-+        popout.triggerScreen = targetScreen;
-+
-+        if (typeof popout.prepareForTrigger === "function") {
-+            popout.prepareForTrigger("cpu", "click");
-+        }
-+
++        const popout = loader.item;
++        if (!popout)
++            return false;
++        if (!popout.shouldBeVisible)
++            popout.configure({style: "processes"});
++        popout.triggerScreen = screen;
++        popout.setBarContext(-1, 0);
++        popout.setTriggerPosition(screen.width / 2, screen.height / 2, 0, "center", screen, -1, 0, 0, barConfig, null);
 +        PopoutManager.requestPopout(popout, undefined, "cpu");
 +        return true;
 +    }
 +
-     function triggerControlCenterAt(clickItem, clickX, clickY) {
-         const loader = PopoutService.controlCenterLoader;
-         if (!loader)
-@@ -1160,6 +1204,10 @@
+     function handleEmptyBarClick(button, clickItem, clickX, clickY) {
+         let action = "";
+         if (button === Qt.MiddleButton)
+             action = barConfig?.middleClickAction ?? "none";
+-        else if (button === Qt.RightButton)
+-            action = barConfig?.rightClickAction ?? "edit-widgets";
++        else if (button === Qt.RightButton) {
++            action = barConfig?.rightClickAction ?? "none";
++            if (action === "none")
++                return triggerCpuWidgetCentered();
++        }
+         return action ? runBarClickAction(action, clickItem, clickX, clickY) : false;
+     }
+
+@@ -1353,6 +1377,10 @@
              hoverEnabled: topBarCore.autoHide && !inOverview && !topBarCore.popoutPinsReveal
              acceptedButtons: barWindow.clickThroughEnabled || barWindow.isIsland ? Qt.NoButton : Qt.RightButton
              enabled: !inOverview && (topBarCore.autoHide || !barWindow.clickThroughEnabled)

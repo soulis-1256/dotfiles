@@ -9,10 +9,10 @@
 +import qs.Modules.ControlCenter
 +import qs.Services
  import qs.Widgets
- 
+
  DPopout {
-@@ -10,11 +14,36 @@
- 
+@@ -10,9 +14,34 @@
+
      property string _pendingMode: ""
      property string _pendingQuery: ""
 +    property bool _powerMenuOwned: false
@@ -21,11 +21,11 @@
 +    backgroundInteractive: !powerMenuOpen
 +    hoverDismissSuspended: powerMenuOpen
 +    customKeyboardFocus: powerMenuOpen ? WlrKeyboardFocus.None : null
- 
+
      function show() {
          open();
-     }
- 
++    }
++
 +    function openPowerMenuHere() {
 +        const loader = PopoutService.powerMenuModalLoader;
 +        if (!loader)
@@ -43,24 +43,22 @@
 +            return;
 +        _powerMenuOwned = false;
 +        close();
-+    }
-+
+     }
+
      function openWithMode(mode) {
-         _pendingMode = mode || "";
-         open();
 @@ -42,7 +71,7 @@
      }
- 
+
      popupWidth: 560
 -    popupHeight: 640
 +    popupHeight: 696
      triggerWidth: 40
      positioning: ""
-     contentHandlesKeys: contentLoader.item?.launcherContent?.editMode ?? false
-@@ -93,6 +122,19 @@
+     contentHandlesKeys: true
+@@ -100,6 +129,19 @@
          }
      }
- 
+
 +    Connections {
 +        target: PopoutService.powerMenuModalLoader?.item ?? null
 +        function onPowerActionRequested(action, title, message) {
@@ -77,10 +75,10 @@
      content: Component {
          Rectangle {
              id: contentContainer
-@@ -121,15 +163,28 @@
+@@ -128,17 +170,29 @@
                  anchors.fill: parent
                  focus: true
- 
+
 -                LauncherContent {
 -                    id: launcherContent
 -                    anchors.fill: parent
@@ -88,7 +86,6 @@
 -                    viewModeContext: "appDrawer"
 -                    transientSurfaceTracker: appDrawerPopout.transientSurfaceTracker
 +                Item {
-+                    id: launcherContentContainer
 +                    anchors.top: parent.top
 +                    anchors.left: parent.left
 +                    anchors.right: parent.right
@@ -103,16 +100,18 @@
 +                        transientSurfaceTracker: appDrawerPopout.transientSurfaceTracker
 +                    }
                  }
- 
+
+                 Keys.onPressed: event => launcherContent.activeContextMenu.handleKey(event)
+
                  Keys.onEscapePressed: event => {
 +                    if (appDrawerPopout.powerMenuOpen) {
 +                        event.accepted = true;
 +                        return;
 +                    }
-                     if (launcherContent.editMode) {
-                         launcherContent.closeEditMode();
-                         event.accepted = true;
-@@ -138,6 +193,115 @@
+                     if (launcherContent.activeContextMenu.openState) {
+                         launcherContent.activeContextMenu.hide();
+                         return;
+@@ -151,7 +205,116 @@
                      appDrawerPopout.close();
                      event.accepted = true;
                  }
@@ -177,7 +176,7 @@
 +                            border.color: Theme.outlineMedium
 +                            iconName: "settings"
 +                            iconSize: Theme.iconSizeMedium
-+                            iconColor: CcMetrics.tileInactiveIcon
++                            iconColor: Theme.onSurface
 +                            tooltipText: I18n.tr("Settings")
 +                            tooltipSide: "top"
 +                            onClicked: {
@@ -204,7 +203,7 @@
 +                        }
 +                    }
 +                }
-+            }
+             }
 +
 +            Rectangle {
 +                anchors.fill: parent
@@ -225,6 +224,7 @@
 +                        easing.bezierCurve: Theme.expressiveCurves.expressiveEffects
 +                    }
 +                }
-             }
++            }
          }
      }
+ }

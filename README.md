@@ -8,7 +8,7 @@ Modern, minimal, and keyboard-driven desktop configuration on **CachyOS / Arch L
 
 - **OS:** CachyOS (Arch Linux based)
 - **Window Manager:** [Hyprland](https://hyprland.org) (Lua configuration format)
-- **Desktop Shell:** [Dux](https://github.com/duxlabs-dev/dux-shell) 2.0 (`dms`), the stock shell. Quickshell runs the UI that `dms` unpacks from the binary.
+- **Desktop Shell:** [Dux](https://github.com/duxlabs-dev/dux-shell) 2.2.1 (`dms`), the stock shell. Quickshell runs the UI that `dms` unpacks from the binary.
 - **Dynamic Theming:** [Matugen](https://github.com/InioX/matugen) (Material You color generation)
 - **Terminal:** [Ghostty](https://ghostty.org)
 - **Shell:** Fish
@@ -66,7 +66,7 @@ dotfiles/
 
 ### 1. Prerequisites & Installation
 
-1. **Install Dux 2.0** (`dms`):
+1. **Install Dux 2.2.1** (`dms`):
    The shell UI ships inside the `dms` binary. Follow the official installation instructions at **[duxlabs.dev](https://duxlabs.dev/)**. This repo does not contain a copy of the shell.
 
 2. **Install Core System Packages** (Arch Linux / CachyOS):
@@ -120,6 +120,8 @@ Hyprland can start before DMS generates its local configuration. For the optiona
 
 Run `./tests/install.sh` to exercise all three profiles, conflict handling and rollback with real Stow in temporary home directories. The tests stub out user services and desktop reloads.
 
+On CachyOS, run `./tests/dms.sh` after a Dux upgrade. It checks every patch against the installed shell, compiles the changed QML and plugins with Qt, and loads components that work offscreen in Quickshell.
+
 Since files in `~/.config/` are symlinks directly pointing into `~/dotfiles/`, any edits you make are immediately reflected in Git:
 
 - **Check status & changes:**
@@ -163,6 +165,6 @@ The workspace switcher shows an app hover preview when that workspace has at lea
 Dux owns the shell. These dotfiles add the pieces around it.
 
 - **Plugins** live in `common/.config/dms/plugins/`. Only `common` supplies the plugins and patches. Both machine profiles use them.
-- **Unified patch files**, in `common/.config/dms/patches/`. `dms-patch-shell` runs before `dms.service` starts (`ExecStartPre`), caches the extracted embedded UI, applies the `*.patch` diffs onto a clean copy, and launches `dms` directly from `DMS_SHELL_DIR` with no boot-time reload. Incompatible patches are skipped with a journal warning on Dux updates rather than breaking the shell.
+- **Unified patch files** live in `common/.config/dms/patches/`. Before `dms.service` starts, `dms-patch-shell` caches the embedded UI and applies the patches to a clean copy. The patches target Dux 2.2.1. The service loads the result from `DMS_SHELL_DIR`. Check `journalctl --user -u dms.service -b` for warnings about skipped patches after upgrades.
 - **Dux Files file chooser.** `common/.config/xdg-desktop-portal/hyprland-portals.conf` prefers `dfiles` for `org.freedesktop.impl.portal.FileChooser`, with Hyprland and GTK behind it. The portal description and system services are provided system-wide by `dux-files-bin`.
 - **Desktop lights, off unless you ask.** `tools/openrgb-theme/` is this PC's OpenRGB hook for scheme changes. Stow ignores `tools/`, and `install.sh` does not link it. `tools/openrgb-theme/enable.sh` turns it on here. The README in that directory has the wiring and the undo command.

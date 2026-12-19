@@ -1,9 +1,9 @@
 --- a/Common/TrayMenuManager.qml
 +++ b/Common/TrayMenuManager.qml
-@@ -242,6 +242,17 @@
+@@ -243,6 +243,17 @@
          }, 0);
      }
- 
+
 +    function isSpotifyTrayItem(item) {
 +        if (!item)
 +            return false;
@@ -20,36 +20,38 @@
          Quickshell.execDetached(["bash", "-c", script, "_", trayItemId, String(Math.round(globalX)), String(Math.round(globalY))]);
 --- a/Modules/DBar/Widgets/SystemTrayBar.qml
 +++ b/Modules/DBar/Widgets/SystemTrayBar.qml
-@@ -49,6 +49,10 @@
+@@ -72,6 +72,11 @@
      function activateInlineTrayItem(trayItem, anchorItem) {
          if (!trayItem)
              return;
 +        if (TrayMenuManager.isSpotifyTrayItem(trayItem)) {
++            root.endBarHover();
 +            TrayMenuManager.activateSpotifyScratchpad();
 +            return;
 +        }
          if (!trayItem.onlyMenu) {
+             root.endBarHover();
              trayItem.activate();
-             return;
-@@ -773,6 +777,12 @@
- 
+@@ -822,6 +827,13 @@
+
                      if (!delegateRoot.trayItem)
                          return;
 +                    if (TrayMenuManager.isSpotifyTrayItem(delegateRoot.trayItem)) {
 +                        if (root.useOverflowPopup)
 +                            root.menuOpen = false;
++                        root.endBarHover();
 +                        TrayMenuManager.activateSpotifyScratchpad();
 +                        return;
 +                    }
                      if (!delegateRoot.trayItem.onlyMenu) {
+                         root.endBarHover();
                          delegateRoot.trayItem.activate();
-                         return;
 --- a/Modules/DBar/Widgets/TrayOverflowGrid.qml
 +++ b/Modules/DBar/Widgets/TrayOverflowGrid.qml
 @@ -155,6 +155,11 @@
                          return;
                      }
- 
+
 +                    if (mouse.button === Qt.LeftButton && TrayMenuManager.isSpotifyTrayItem(overflowItemRoot.trayItem)) {
 +                        root.bar.menuOpen = false;
 +                        TrayMenuManager.activateSpotifyScratchpad();
@@ -63,7 +65,7 @@
 @@ -80,6 +80,11 @@
                      return;
                  }
- 
+
 +                if (TrayMenuManager.isSpotifyTrayItem(item)) {
 +                    root.hide();
 +                    TrayMenuManager.activateSpotifyScratchpad();
