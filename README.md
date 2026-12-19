@@ -124,7 +124,7 @@ dms-greeter status
 systemctl is-enabled greetd.service
 ```
 
-Dux prompts for administrative access to configure the system login screen and sync the current user's theme. Confirm that greetd is enabled before rebooting. Select **Hyprland** at login. The UWSM session requires a separate `uwsm` installation. From a text console, `start-hyprland` starts a session directly.
+`--greeter` uses `sudo` for greeter setup and automatically syncs your Dux theme, wallpaper and settings. Sync can grant the greeter group access to Dux and Quickshell directories. Your Fish alias stays unchanged. Confirm that greetd is enabled before rebooting. Select **Hyprland** at login. The UWSM session requires a separate `uwsm` installation. From a text console, `start-hyprland` starts a session directly.
 
 **Refresh rate, position, rotation, scaling and VRR are local to each machine.** Dux writes them to `~/.config/hypr/dms/outputs.lua`. Git deliberately ignores this file. The desktop profile assigns workspaces to DP-1 and DP-2 but leaves their modes to Dux. On a fresh install the preferred mode can be 60 Hz even on a high-refresh display.
 

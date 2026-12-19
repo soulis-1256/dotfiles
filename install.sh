@@ -36,7 +36,7 @@ Options:
     -n, --dry-run        Simulate deployment and test for conflicts (no changes made)
     -p, --profile NAME   Force a specific profile: 'desktop', 'laptop', or 'common'
     -D, --unstow         Remove symlinks created by Stow
-    --greeter            Configure greetd for Dux on Hyprland and sync the login screen
+    --greeter            Configure Dux on Hyprland at boot and sync the login theme
     --no-backup          Fail on existing files instead of backing them up
     -h, --help           Show this help message
 
@@ -137,6 +137,10 @@ check_prerequisites() {
         fi
         if ! command -v dms-greeter >/dev/null || ! command -v greetd >/dev/null; then
             echo "Install greetd and dux-greeter-bin before using --greeter." >&2
+            exit 1
+        fi
+        if ! command -v sudo >/dev/null; then
+            echo "--greeter requires sudo for Dux setup and theme sync." >&2
             exit 1
         fi
     fi
@@ -260,7 +264,7 @@ main() {
         echo "[Displays] No saved modes. Set refresh rates and orientation in Dux display settings."
     fi
     if [[ "$GREETER" == true ]]; then
-        echo "[Greeter] Will run dms-greeter enable --compositor hyprland and dms-greeter sync."
+        echo "[Greeter] Will configure Dux at boot and sync your login theme using sudo."
     elif ! grep -Eq '^[[:space:]]*command[[:space:]]*=.*dms-greeter' /etc/greetd/config.toml 2>/dev/null ||
          ! systemctl is-enabled --quiet greetd.service 2>/dev/null; then
         echo "[Greeter] Dux login screen is not configured for boot. See README.md or run ./install.sh --greeter."
@@ -312,13 +316,16 @@ main() {
     fi
 
     if [[ "$GREETER" == true ]]; then
-        # Run as the login user. Dux handles its own privilege prompts.
-        dms-greeter enable --compositor hyprland
-        dms-greeter sync
+        # Run Dux as the desktop user. Limit sudo selection to its two commands.
+        DMS_PRIVESC=sudo dms-greeter enable --compositor hyprland
+        if ! systemctl is-enabled --quiet greetd.service; then
+            sudo systemctl enable greetd.service
+        fi
         if ! systemctl is-enabled --quiet greetd.service; then
             echo "greetd is still disabled. Check dms-greeter status before rebooting." >&2
             return 1
         fi
+        DMS_PRIVESC=sudo dms-greeter sync
     fi
 
     # Remind about root-owned PAM wiring on fresh installs.

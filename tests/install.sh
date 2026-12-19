@@ -10,13 +10,13 @@ mkdir "$tmp/bin" "$tmp/runtime"
 export XDG_RUNTIME_DIR="$tmp/runtime"
 unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 # Never contact the real desktop or enable services during tests.
-for tool in systemctl hyprctl greetd dms; do
+for tool in systemctl hyprctl greetd dms sudo; do
     printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
     chmod +x "$tmp/bin/$tool"
 done
 cat > "$tmp/bin/dms-greeter" <<'GREETER'
 #!/bin/sh
-echo "$*" >> "$HOME/greeter-actions"
+echo "$DMS_PRIVESC $*" >> "$HOME/greeter-actions"
 GREETER
 chmod +x "$tmp/bin/dms-greeter"
 export PATH="$tmp/bin:$PATH"
@@ -71,6 +71,7 @@ done
 
 profile=desktop
 export HOME="$tmp/greeter"
+export DMS_PRIVESC=run0
 mkdir "$HOME"
 install_profile --greeter --dry-run
 grep -q 'No saved modes' "$tmp/log"
@@ -79,9 +80,22 @@ expect_failure --greeter --unstow
 install_profile
 [[ ! -e "$HOME/greeter-actions" ]]
 echo 'local' > "$HOME/.config/hypr/dms/outputs.lua"
+cat > "$tmp/bin/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+if [ "$1" = is-enabled ]; then test -f "$HOME/greetd-enabled"; fi
+SYSTEMCTL
+cat > "$tmp/bin/sudo" <<'SUDO'
+#!/bin/sh
+[ "$*" = "systemctl enable greetd.service" ] || exit 1
+echo "sudo $*" >> "$HOME/greeter-actions"
+touch "$HOME/greetd-enabled"
+SUDO
 install_profile --greeter
 grep -qx local "$HOME/.config/hypr/dms/outputs.lua"
-[[ "$(cat "$HOME/greeter-actions")" == $'enable --compositor hyprland\nsync' ]]
+[[ "$(cat "$HOME/greeter-actions")" == $'sudo enable --compositor hyprland\nsudo systemctl enable greetd.service\nsudo sync' ]]
+> "$HOME/greeter-actions"
+install_profile --greeter
+[[ "$(cat "$HOME/greeter-actions")" == $'sudo enable --compositor hyprland\nsudo sync' ]]
 echo "PASS greeter opt-in and local display settings"
 
 export HOME="$tmp/conflict"
