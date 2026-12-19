@@ -455,6 +455,14 @@ main() {
         fi
         systemctl --user list-unit-files oo7-daemon.service &>/dev/null && systemctl --user enable oo7-daemon.service >/dev/null 2>&1 || true
         systemctl --user list-unit-files gamepad-clock.service &>/dev/null && systemctl --user enable gamepad-clock.service >/dev/null 2>&1 || true
+        systemctl --user list-unit-files hyprbars-rebuild.path &>/dev/null && systemctl --user enable --now hyprbars-rebuild.path >/dev/null 2>&1 || true
+    fi
+
+    # Build the forked hyprbars plugin when Hyprland headers and build tools are present.
+    if [[ "${SKIP_HYPRBARS_BUILD:-false}" != true ]] && [[ -x "$TARGET_DIR/.local/bin/hyprbars-rebuild" ]] && [[ -f /usr/include/hyprland/src/version.h ]]; then
+        if ! "$TARGET_DIR/.local/bin/hyprbars-rebuild"; then
+            echo "[Warning] hyprbars build failed. Run ~/.local/bin/hyprbars-rebuild after checking build tools." >&2
+        fi
     fi
 
     if [[ "$GREETER" == true ]]; then

@@ -10,6 +10,7 @@ mkdir "$tmp/bin" "$tmp/runtime"
 export XDG_RUNTIME_DIR="$tmp/runtime"
 unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 # Never contact the real desktop or enable services during tests.
+export SKIP_HYPRBARS_BUILD=true
 for tool in systemctl hyprctl greetd dms sudo; do
     printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
     chmod +x "$tmp/bin/$tool"
