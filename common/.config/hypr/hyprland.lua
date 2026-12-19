@@ -272,11 +272,19 @@ hl.layer_rule({ match = { namespace = "^dms:.*" }, no_anim = true })
 ---- DMS FRAGMENTS -----
 -------------------------
 
-require("dms.colors")
-require("dms.outputs")
+-- DMS creates these per machine, sometimes only after the first login.
+-- Keep errors in existing fragments visible.
+local function load_generated(name)
+	if package.searchpath(name, package.path) then
+		require(name)
+	end
+end
 
-require("dms.layout")
-require("dms.cursor")
+load_generated("dms.colors")
+load_generated("dms.outputs")
+
+load_generated("dms.layout")
+load_generated("dms.cursor")
 require("dms.binds")
 require("dms.binds-user")
 require("dms.binds-custom")
@@ -564,4 +572,4 @@ require("dms.float-placement")
 require("dms.hyprbars-rules")
 
 
-require("dms.input")
+load_generated("dms.input")

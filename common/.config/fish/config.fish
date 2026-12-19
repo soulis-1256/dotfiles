@@ -8,8 +8,8 @@ end
 #    # smth smth
 #end
 
-# Auto-switch to docker group if not already in it
-if not groups | grep -q docker
+# Pick up a newly granted Docker membership before the next login.
+if status is-interactive; and not contains -- docker (id -Gn); and contains -- docker (id -Gn (id -un))
     exec newgrp docker
 end
 

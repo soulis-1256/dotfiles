@@ -64,6 +64,11 @@ _G.hyprbars_blacklist = {
 	},
 }
 
+-- Hyprland reports unknown rule fields even inside pcall before the plugin loads.
+if not (hl.plugin and hl.plugin.hyprbars and hl.plugin.hyprbars.add_button) then
+	return
+end
+
 -- Register hyprbars:no_bar window rules dynamically with +nobar tag
 pcall(function()
 	hl.window_rule({

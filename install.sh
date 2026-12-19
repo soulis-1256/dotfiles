@@ -35,7 +35,7 @@ Options:
     -n, --dry-run        Simulate deployment and test for conflicts (no changes made)
     -p, --profile NAME   Force a specific profile: 'desktop', 'laptop', or 'common'
     -D, --unstow         Remove symlinks created by Stow
-    --no-backup          Skip automatic backup of conflicting physical directories
+    --no-backup          Fail on existing files instead of backing them up
     -h, --help           Show this help message
 
 Examples:
@@ -43,7 +43,7 @@ Examples:
     ./install.sh                    # Auto-detect hardware and deploy symlinks
     ./install.sh --profile laptop   # Force laptop profile deployment
 EOF
-    exit 0
+    exit "${1:-0}"
 }
 
 # Parse CLI flags
@@ -54,7 +54,10 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -p|--profile)
-            PROFILE="$2"
+            case "${2:-}" in
+                common|desktop|laptop) PROFILE="$2" ;;
+                *) echo "Expected profile common, desktop or laptop" >&2; exit 2 ;;
+            esac
             shift 2
             ;;
         -D|--unstow)
@@ -70,7 +73,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             echo -e "${RED}Unknown option: $1${NC}"
-            usage
+            usage 2 >&2
             ;;
     esac
 done
@@ -128,56 +131,52 @@ check_prerequisites() {
     fi
 }
 
-# Backup colliding regular files only. Never move a live directory such as
-# ~/.config/hypr — Hyprland watches that path and a mid-session mv/unlink
-# reloads a missing hyprland.lua. --no-folding lets Stow link into existing dirs.
-backup_conflicts() {
-    local packages=("$@")
-    local backup_dir="${TARGET_DIR}/.config_backup_$(date +%Y%m%d_%H%M%S)"
-    local conflicts_found=false
-
-    for pkg in "${packages[@]}"; do
-        local pkg_path="${DOTFILES_DIR}/${pkg}"
-        if [[ ! -d "$pkg_path" ]]; then
-            continue
+# Stow plans everything before it writes, but our backups happen outside Stow.
+# If a move or the real deployment fails, restore originals to empty slots only.
+backup_dir=""
+backed_up=()
+restore_backups() {
+    local rel target
+    for rel in "${backed_up[@]}"; do
+        target="$TARGET_DIR/$rel"
+        [[ -f "$backup_dir/$rel" ]] || continue
+        if [[ ! -e "$target" && ! -L "$target" ]] && mv -nT -- "$backup_dir/$rel" "$target" && [[ ! -e "$backup_dir/$rel" ]]; then
+            echo "[Restored] $target" >&2
+        else
+            echo "[Backup] Check $backup_dir/$rel before restoring it manually" >&2
         fi
-
-        while IFS= read -r -d '' item; do
-            local rel="${item#"${pkg_path}/"}"
-            local target="${TARGET_DIR}/${rel}"
-
-            # Directories stay in place so Stow --no-folding can link into them.
-            # Existing symlinks are already Stow-managed (or user-owned links).
-            if [[ -d "$target" || -L "$target" || ! -e "$target" ]]; then
-                continue
-            fi
-            if [[ ! -f "$target" ]]; then
-                continue
-            fi
-
-            # Folded Stow trees (e.g. ~/.config/nvim -> dotfiles/.../nvim) make
-            # inner files look like regular files. Do not "back them up" out of the repo.
-            local target_real item_real
-            target_real="$(realpath "$target" 2>/dev/null || true)"
-            item_real="$(realpath "$item" 2>/dev/null || true)"
-            if [[ -n "$target_real" && ( "$target_real" == "$item_real" || "$target_real" == "$DOTFILES_DIR"/* ) ]]; then
-                continue
-            fi
-
-            conflicts_found=true
-            if [[ "$DRY_RUN" == true ]]; then
-                echo -e "${YELLOW}[Backup Preview]${NC} Physical file: ${target} -> will be moved to backup"
-            else
-                mkdir -p "${backup_dir}/$(dirname "$rel")"
-                mv "$target" "${backup_dir}/${rel}"
-                echo -e "${GREEN}[Backup]${NC} Moved ${target} -> ${backup_dir}/${rel}"
-            fi
-        done < <(find "$pkg_path" -mindepth 1 -print0)
     done
+}
 
-    if [[ "$conflicts_found" == true && "$DRY_RUN" == false ]]; then
-        echo -e "${GREEN}All existing physical files safely backed up to: ${BOLD}${backup_dir}${NC}\n"
-    fi
+# --adopt is ONLY used in simulation. It lets Stow plan past files we can
+# back up while still detecting conflicting links, packages and directories.
+# Match the plan against actual package files so ignored files stay untouched.
+backup_conflicts() {
+    local plan=$'\n'"$1" pkg item rel target
+    shift
+    for pkg in "$@"; do
+        while IFS= read -r -d '' item; do
+            rel="${item#"$pkg/"}"
+            target="$TARGET_DIR/$rel"
+            [[ ! -L "$target" && -e "$target" ]] || continue
+            [[ "$plan" == *$'\n'"MV: $rel -> "* ]] || continue
+            if [[ ! -f "$target" || "$(realpath "$target")" == "$DOTFILES_DIR/"* ]]; then
+                echo "Refusing to move $target" >&2
+                return 1
+            fi
+            if [[ "$DRY_RUN" == true ]]; then
+                echo -e "${YELLOW}[Backup Preview]${NC} $target"
+                continue
+            fi
+            if [[ -z "$backup_dir" ]]; then
+                backup_dir="$(mktemp -d "$TARGET_DIR/.config_backup_$(date +%Y%m%d_%H%M%S)_XXXXXX")"
+            fi
+            mkdir -p "$backup_dir/$(dirname "$rel")"
+            backed_up+=("$rel")
+            mv -T -- "$target" "$backup_dir/$rel"
+            echo -e "${GREEN}[Backup]${NC} Moved $target -> $backup_dir/$rel"
+        done < <(find "$pkg" \( -type f -o -type l \) -print0)
+    done
 }
 
 # hyprctl needs HYPRLAND_INSTANCE_SIGNATURE; it is unset over SSH and on a TTY.
@@ -228,33 +227,39 @@ main() {
         packages+=("laptop")
     fi
 
+    cd "$DOTFILES_DIR"
+    # Keep ~/.config/hypr a real directory, including across profile changes.
+    local stow_flags=(--no-folding --ignore='[.]so$' -t "$TARGET_DIR")
     if [[ "$UNSTOW" == true ]]; then
         echo -e "\n${YELLOW}Unstowing packages:${NC} ${packages[*]}"
-        cd "$DOTFILES_DIR"
-        stow --no-folding -D -v -t "$TARGET_DIR" "${packages[@]}"
-        echo -e "${GREEN}Unstow complete.${NC}"
+        if [[ "$DRY_RUN" == true ]]; then
+            stow_flags+=(--simulate)
+        fi
+        stow "${stow_flags[@]}" -D -v "${packages[@]}"
         return
-    fi
-
-    if [[ "$BACKUP" == true ]]; then
-        backup_conflicts "${packages[@]}"
     fi
 
     echo -e "\n${BOLD}Packages to deploy:${NC}   ${packages[*]}"
+    if [[ "$BACKUP" == true ]]; then
+        local plan
+        if ! plan="$(stow "${stow_flags[@]}" --simulate --adopt -v "${packages[@]}" 2>&1)"; then
+            echo "Stow simulation failed before backup. No changes made." >&2
+            printf '%s\n' "$plan" >&2
+            return 1
+        fi
+        trap restore_backups EXIT
+        backup_conflicts "$plan" "${packages[@]}"
+    elif [[ "$DRY_RUN" == true ]]; then
+        stow "${stow_flags[@]}" --simulate "${packages[@]}"
+    fi
 
     if [[ "$DRY_RUN" == true ]]; then
         echo -e "\n${YELLOW}>>> DRY-RUN COMPLETE (No files were modified) <<<${NC}"
-        echo -e "Run ${BOLD}./install.sh${NC} to execute automatic backup and deployment."
         return
     fi
 
-    # --no-folding: never replace ~/.config/hypr with a directory symlink.
-    # A later package (laptop.lua / desktop.lua) would unfold that symlink by
-    # deleting the directory, and Hyprland's inotify reload would see a missing
-    # hyprland.lua. Linking files into a real directory avoids that gap.
-    local stow_flags=("--no-folding" "-v" "-t" "$TARGET_DIR")
-    cd "$DOTFILES_DIR"
-    stow "${stow_flags[@]}" "${packages[@]}"
+    stow "${stow_flags[@]}" -v "${packages[@]}"
+    trap - EXIT
 
     # Ensure DMS, oo7, and gamepad-clock user services are enabled
     if command -v systemctl &>/dev/null; then

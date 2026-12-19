@@ -71,7 +71,7 @@ dotfiles/
 
 2. **Install Core System Packages** (Arch Linux / CachyOS):
    ```bash
-   sudo pacman -S --needed stow git hyprland xdg-desktop-portal-hyprland \
+   sudo pacman -S --needed stow git patch hyprland xdg-desktop-portal-hyprland \
                            xdg-desktop-portal-gtk adw-gtk-theme papirus-icon-theme \
                            wl-clipboard cliphist ghostty fish oo7
    ```
@@ -88,11 +88,13 @@ cd ~/dotfiles
 
 ### 3. Test with Dry-Run (No Changes Made)
 
-You can preview the deployment and verify there are zero file collisions before touching anything:
+Preview the files that need backing up and check both packages together with GNU Stow:
 
 ```bash
 ./install.sh --dry-run
 ```
+
+Stow simulates the install before any backup. It allows regular files to be backed up and reports conflicting symlinks, directories and duplicate package paths. Use `--no-backup` to treat regular files as conflicts too. Both `--dry-run` and `--dry-run --unstow` leave the home directory unchanged.
 
 ### 4. Deploy Dotfiles
 
@@ -102,6 +104,12 @@ The installer automatically detects whether the machine is a **Desktop** or **La
 ./install.sh
 ```
 
+Backups keep their relative paths under a new `~/.config_backup_<timestamp>_<suffix>/` directory. If deployment fails, the installer restores files whose original paths are still free. It leaves occupied paths alone and reports where to find the backup. Unstowing removes links and leaves backups in place.
+
+If an older installer already moved files before Stow aborted, keep that backup. Run the fixed installer again to link the missing paths. No restore is needed to retry.
+
+Hyprland can start before DMS generates its local configuration. For the optional title bars, run `~/.local/bin/hyprbars-rebuild` with the build tools installed, then log out and back in. Use `systemctl --user enable --now hyprbars-rebuild.path` to watch for Hyprland upgrades.
+
 > **Manual Override:** You can explicitly choose a profile:
 > * `./install.sh --profile desktop`
 > * `./install.sh --profile laptop`
@@ -109,6 +117,8 @@ The installer automatically detects whether the machine is a **Desktop** or **La
 ---
 
 ## Management & Workflow
+
+Run `./tests/install.sh` to exercise all three profiles, conflict handling and rollback with real Stow in temporary home directories. The tests stub out user services and desktop reloads.
 
 Since files in `~/.config/` are symlinks directly pointing into `~/dotfiles/`, any edits you make are immediately reflected in Git:
 
@@ -152,7 +162,7 @@ The workspace switcher shows an app hover preview when that workspace has at lea
 
 Dux owns the shell. These dotfiles add the pieces around it.
 
-- **Plugins**, in `common/.config/dms/plugins/`. Both machine profiles symlink that directory. The set is the weather pill, the stacked clock, the network pill, and the fullscreen game overlay.
+- **Plugins** live in `common/.config/dms/plugins/`. Only `common` supplies the plugins and patches. Both machine profiles use them.
 - **Unified patch files**, in `common/.config/dms/patches/`. `dms-patch-shell` runs before `dms.service` starts (`ExecStartPre`), caches the extracted embedded UI, applies the `*.patch` diffs onto a clean copy, and launches `dms` directly from `DMS_SHELL_DIR` with no boot-time reload. Incompatible patches are skipped with a journal warning on Dux updates rather than breaking the shell.
 - **Dux Files file chooser.** `common/.config/xdg-desktop-portal/hyprland-portals.conf` prefers `dfiles` for `org.freedesktop.impl.portal.FileChooser`, with Hyprland and GTK behind it. The portal description and system services are provided system-wide by `dux-files-bin`.
 - **Desktop lights, off unless you ask.** `tools/openrgb-theme/` is this PC's OpenRGB hook for scheme changes. Stow ignores `tools/`, and `install.sh` does not link it. `tools/openrgb-theme/enable.sh` turns it on here. The README in that directory has the wiring and the undo command.

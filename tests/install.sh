@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Integration tests using GNU Stow and disposable home directories.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'echo "Failed at line $LINENO" >&2; tail -20 "$tmp/log" >&2' ERR
+mkdir "$tmp/bin" "$tmp/runtime"
+export XDG_RUNTIME_DIR="$tmp/runtime"
+unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+# Never contact the real desktop or enable services during tests.
+for tool in systemctl hyprctl; do
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
+    chmod +x "$tmp/bin/$tool"
+done
+export PATH="$tmp/bin:$PATH"
+
+install_profile() {
+    ./install.sh --profile "$profile" "$@" > "$tmp/log" 2>&1
+}
+
+expect_failure() {
+    if install_profile "$@"; then
+        echo "Unexpected success for $profile $*" >&2
+        exit 1
+    fi
+}
+
+for profile in desktop laptop common; do
+    export HOME="$tmp/$profile home"
+    mkdir -p "$HOME/.config/hypr/dms"
+    printf 'original\n' > "$HOME/.bashrc"
+    printf 'original\n' > "$HOME/.config/hypr/hyprland.lua"
+    printf 'local\n' > "$HOME/.config/hypr/dms/input.lua"
+    expect_failure --dry-run --no-backup
+    expect_failure --no-backup
+    install_profile --dry-run
+    [[ "$(grep -c 'Backup Preview' "$tmp/log")" == 2 ]]
+    [[ ! -L "$HOME/.bashrc" && ! -e "$HOME/.profile" ]]
+    ! compgen -G "$HOME/.config_backup_*" >/dev/null || exit 1
+
+    install_profile
+    backups=("$HOME"/.config_backup_*)
+    [[ -d "${backups[0]}" && ${#backups[@]} == 1 ]]
+    grep -qx original "${backups[0]}/.bashrc"
+    grep -qx original "${backups[0]}/.config/hypr/hyprland.lua"
+    grep -qx local "$HOME/.config/hypr/dms/input.lua"
+    [[ ! -L "$HOME/.config/hypr" ]]
+    [[ "$HOME/.bashrc" -ef common/.bashrc ]]
+    [[ "$HOME/.config/gtk-3.0/gtk.css" -ef common/.config/gtk-3.0/dank-colors.css ]]
+    [[ "$HOME/.config/dms/plugins/stackedClock/plugin.json" -ef common/.config/dms/plugins/stackedClock/plugin.json ]]
+    [[ "$HOME/.config/dms/patches/01-app-drawer-footer.patch" -ef common/.config/dms/patches/01-app-drawer-footer.patch ]]
+    if [[ "$profile" != common ]]; then
+        [[ "$HOME/.config/hypr/$profile.lua" -ef "$profile/.config/hypr/$profile.lua" ]]
+    fi
+    install_profile
+    [[ "$(find "$HOME" -maxdepth 1 -name '.config_backup_*' | wc -l)" == 1 ]]
+    install_profile --dry-run --unstow
+    [[ -L "$HOME/.bashrc" ]]
+    install_profile --unstow
+    [[ ! -L "$HOME/.bashrc" ]]
+    grep -qx local "$HOME/.config/hypr/dms/input.lua"
+    echo "PASS $profile deployment, repeat run and removal"
+done
+
+profile=desktop
+export HOME="$tmp/conflict"
+mkdir "$HOME"
+echo original > "$HOME/.bashrc"
+ln -s unrelated "$HOME/.profile"
+expect_failure --dry-run
+expect_failure
+grep -qx original "$HOME/.bashrc"
+[[ "$(readlink "$HOME/.profile")" == unrelated ]]
+! compgen -G "$HOME/.config_backup_*" >/dev/null || exit 1
+echo "PASS conflicts stop deployment before backups"
+
+# Simulate a failure after a successful Stow preflight.
+unlink "$HOME/.profile"
+export REAL_STOW="$(command -v stow)"
+cat > "$tmp/bin/stow" <<'STOW'
+#!/usr/bin/env bash
+if [[ " $* " == *" --simulate "* ]]; then
+    exec "$REAL_STOW" "$@"
+fi
+[[ ! -e "$HOME/.bashrc" ]] && echo "failure after backup" >&2
+exit 1
+STOW
+chmod +x "$tmp/bin/stow"
+expect_failure
+grep -q 'failure after backup' "$tmp/log"
+grep -qx original "$HOME/.bashrc"
+echo "PASS rollback after Stow failure"
