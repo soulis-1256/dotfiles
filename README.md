@@ -32,7 +32,7 @@ dotfiles/
 │   │   ├── dfiles/                     # Dux Files UI settings (showSystemPartitions, view defaults)
 │   │   ├── systemd/user/               # dms drop-in that runs the patch copy at start
 │   │   ├── ghostty/                    # Ghostty terminal styling & keybinds
-│   │   ├── fish/                       # Fish shell configuration & completions
+│   │   ├── fish/conf.d/dotfiles.fish   # Shared Fish settings
 │   │   ├── pipewire/                   # Mic volume protection (Discord / Chromium fix)
 │   │   ├── gtk-3.0/                    # GTK3 styling & colors
 │   │   └── gtk-4.0/                    # GTK4 styling & colors
@@ -154,7 +154,7 @@ Run `./tests/install.sh` to exercise all three profiles, conflict handling and r
 
 On CachyOS, run `./tests/dms.sh` after a Dux upgrade. It checks every patch against the installed shell, compiles the changed QML and plugins with Qt, and loads components that work offscreen in Quickshell.
 
-Since files in `~/.config/` are symlinks directly pointing into `~/dotfiles/`, any edits you make are immediately reflected in Git:
+Edits to Stow-managed symlinks appear in `~/dotfiles/`. Local files such as `~/.config/fish/config.fish` stay outside the repository.
 
 - **Check status & changes:**
   ```bash
@@ -178,7 +178,8 @@ Since files in `~/.config/` are symlinks directly pointing into `~/dotfiles/`, a
 ## Secrets & Local Overrides
 
 Private API keys, tokens, or machine-specific configurations should remain uncommitted.
-- For Fish shell overrides, create an uncommitted `~/.config/fish/secrets.fish` or `~/.config/fish/config.local.fish` (ignored by `.gitignore`).
+- Fish loads shared settings from `~/.config/fish/conf.d/dotfiles.fish` and then reads the local `~/.config/fish/config.fish`. Keep machine-specific changes and installer additions in the local file. The shared settings also source `~/.config/fish/secrets.fish` when present.
+- When upgrading from the old layout, rerun `./install.sh`. It replaces the old dangling `config.fish` link with the system default from `/etc/skel` if available. Existing local files stay untouched.
 
 ---
 

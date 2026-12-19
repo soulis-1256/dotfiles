@@ -432,6 +432,17 @@ main() {
     stow "${stow_flags[@]}" -v "${packages[@]}"
     trap - EXIT
 
+    # Stow leaves the retired config.fish link behind on upgrades. Only
+    # replace our own dangling link, preserving any local file or other link.
+    local fish_config="$TARGET_DIR/.config/fish/config.fish"
+    if [[ -L "$fish_config" && ! -e "$fish_config" &&
+          "$(realpath -m -- "$fish_config")" == "$DOTFILES_DIR/common/.config/fish/config.fish" ]]; then
+        unlink "$fish_config"
+        if [[ -f /etc/skel/.config/fish/config.fish ]]; then
+            cp /etc/skel/.config/fish/config.fish "$fish_config"
+        fi
+    fi
+
     # Build once now so extraction and patch warnings reach the terminal.
     # ExecStartPre reuses the result and rebuilds it after Dux upgrades.
     if [[ -x /usr/bin/dms ]]; then

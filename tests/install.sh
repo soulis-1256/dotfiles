@@ -36,12 +36,22 @@ expect_failure() {
 for profile in desktop laptop common; do
     export HOME="$tmp/$profile home"
     mkdir -p "$HOME/.config/hypr/dms"
+    mkdir -p "$HOME/.config/fish"
+    fish_config="$HOME/.config/fish/config.fish"
+    if [[ "$profile" == desktop ]]; then
+        ln -sr "$PWD/common/.config/fish/config.fish" "$fish_config"
+    elif [[ "$profile" == laptop ]]; then
+        echo '# local settings' > "$fish_config"
+    fi
     printf 'original\n' > "$HOME/.bashrc"
     printf 'original\n' > "$HOME/.config/hypr/hyprland.lua"
     printf 'local\n' > "$HOME/.config/hypr/dms/input.lua"
     expect_failure --dry-run --no-backup
     expect_failure --no-backup
     install_profile --dry-run
+    if [[ "$profile" == desktop ]]; then
+        [[ -L "$fish_config" ]]
+    fi
     [[ "$(grep -c 'Backup Preview' "$tmp/log")" == 2 ]]
     [[ ! -L "$HOME/.bashrc" && ! -e "$HOME/.profile" ]]
     ! compgen -G "$HOME/.config_backup_*" >/dev/null || exit 1
@@ -54,6 +64,14 @@ for profile in desktop laptop common; do
     grep -qx local "$HOME/.config/hypr/dms/input.lua"
     [[ ! -L "$HOME/.config/hypr" ]]
     [[ "$HOME/.bashrc" -ef common/.bashrc ]]
+    [[ "$HOME/.config/fish/conf.d/dotfiles.fish" -ef common/.config/fish/conf.d/dotfiles.fish ]]
+    [[ ! -L "$fish_config" ]]
+    if [[ "$profile" == laptop ]]; then
+        grep -qx '# local settings' "$fish_config"
+    elif [[ "$profile" == desktop && -f /etc/skel/.config/fish/config.fish ]]; then
+        cmp /etc/skel/.config/fish/config.fish "$fish_config"
+    fi
+    echo '# installer addition' >> "$fish_config"
     [[ "$HOME/.config/gtk-3.0/gtk.css" -ef common/.config/gtk-3.0/dank-colors.css ]]
     [[ "$HOME/.config/dms/plugins/stackedClock/plugin.json" -ef common/.config/dms/plugins/stackedClock/plugin.json ]]
     [[ "$HOME/.config/dms/patches/01-app-drawer-footer.patch" -ef common/.config/dms/patches/01-app-drawer-footer.patch ]]
@@ -66,6 +84,8 @@ for profile in desktop laptop common; do
     [[ -L "$HOME/.bashrc" ]]
     install_profile --unstow
     [[ ! -L "$HOME/.bashrc" ]]
+    grep -qx '# installer addition' "$fish_config"
+    [[ ! -L "$HOME/.config/fish/conf.d/dotfiles.fish" ]]
     grep -qx local "$HOME/.config/hypr/dms/input.lua"
     echo "PASS $profile deployment, repeat run and removal"
 done
