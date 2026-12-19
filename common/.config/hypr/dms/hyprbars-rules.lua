@@ -17,10 +17,18 @@ local function frost_discord(w)
 	if not w or w.class ~= "discord" then
 		return
 	end
+	local addr = w.address
+	if not addr then
+		return
+	end
 	local function apply()
-		hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = "opaque", value = 0 }))
-		hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = "no_blur", value = 0 }))
-		hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = "opacity", value = 0.85 }))
+		local live = hl.get_window("address:" .. tostring(addr))
+		if not live then
+			return
+		end
+		hl.dispatch(hl.dsp.window.set_prop({ window = live, prop = "opaque", value = 0 }))
+		hl.dispatch(hl.dsp.window.set_prop({ window = live, prop = "no_blur", value = 0 }))
+		hl.dispatch(hl.dsp.window.set_prop({ window = live, prop = "opacity", value = 0.85 }))
 	end
 	apply()
 	hl.timer(apply, { timeout = 250, type = "oneshot" })
