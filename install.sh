@@ -432,6 +432,10 @@ main() {
     stow "${stow_flags[@]}" -v "${packages[@]}"
     trap - EXIT
 
+    if ! "$DOTFILES_DIR/tools/default-apps.sh"; then
+        echo "[Warning] Could not set default apps. Check xdg-utils and rerun ./tools/default-apps.sh." >&2
+    fi
+
     # Stow leaves the retired config.fish link behind on upgrades. Only
     # replace our own dangling link, preserving any local file or other link.
     local fish_config="$TARGET_DIR/.config/fish/config.fish"

@@ -11,7 +11,8 @@ export XDG_RUNTIME_DIR="$tmp/runtime"
 unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 # Never contact the real desktop or enable services during tests.
 export SKIP_HYPRBARS_BUILD=true
-for tool in systemctl hyprctl greetd dms sudo; do
+export XDG_CURRENT_DESKTOP=Hyprland
+for tool in systemctl hyprctl greetd dms sudo loupe vlc zeditor; do
     printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
     chmod +x "$tmp/bin/$tool"
 done
@@ -38,8 +39,18 @@ for profile in desktop laptop common; do
     mkdir -p "$HOME/.config/hypr/dms"
     mkdir -p "$HOME/.config/fish"
     fish_config="$HOME/.config/fish/config.fish"
+    mimeapps="$HOME/.config/mimeapps.list"
     if [[ "$profile" == desktop ]]; then
         ln -sr "$PWD/common/.config/fish/config.fish" "$fish_config"
+        cat > "$mimeapps" <<'DEFAULTS'
+[Default Applications]
+text/html=browser.desktop
+image/png=custom.desktop;
+
+[Added Associations]
+image/jpeg=browser.desktop;
+DEFAULTS
+        cp "$mimeapps" "$tmp/before"
     elif [[ "$profile" == laptop ]]; then
         echo '# local settings' > "$fish_config"
     fi
@@ -51,12 +62,28 @@ for profile in desktop laptop common; do
     install_profile --dry-run
     if [[ "$profile" == desktop ]]; then
         [[ -L "$fish_config" ]]
+        cmp "$mimeapps" "$tmp/before"
+    else
+        [[ ! -e "$mimeapps" ]]
     fi
     [[ "$(grep -c 'Backup Preview' "$tmp/log")" == 2 ]]
     [[ ! -L "$HOME/.bashrc" && ! -e "$HOME/.profile" ]]
     ! compgen -G "$HOME/.config_backup_*" >/dev/null || exit 1
 
     install_profile
+    [[ -f "$mimeapps" && ! -L "$mimeapps" ]]
+    grep -Fxq 'image/jpeg=org.gnome.Loupe.desktop' "$mimeapps"
+    grep -Fxq 'video/mp4=vlc.desktop' "$mimeapps"
+    grep -Fxq 'text/plain=dev.zed.Zed.desktop' "$mimeapps"
+    if [[ "$profile" == desktop ]]; then
+        grep -Fxq 'image/png=custom.desktop;' "$mimeapps"
+        grep -Fxq 'text/html=browser.desktop' "$mimeapps"
+        grep -Fxq 'image/jpeg=browser.desktop;' "$mimeapps"
+    else
+        grep -Fxq 'image/png=org.gnome.Loupe.desktop' "$mimeapps"
+    fi
+    sed -i 's|^text/plain=.*|text/plain=custom.desktop|' "$mimeapps"
+    cp "$mimeapps" "$tmp/after"
     backups=("$HOME"/.config_backup_*)
     [[ -d "${backups[0]}" && ${#backups[@]} == 1 ]]
     grep -qx original "${backups[0]}/.bashrc"
@@ -79,10 +106,12 @@ for profile in desktop laptop common; do
         [[ "$HOME/.config/hypr/$profile.lua" -ef "$profile/.config/hypr/$profile.lua" ]]
     fi
     install_profile
+    cmp "$mimeapps" "$tmp/after"
     [[ "$(find "$HOME" -maxdepth 1 -name '.config_backup_*' | wc -l)" == 1 ]]
     install_profile --dry-run --unstow
     [[ -L "$HOME/.bashrc" ]]
     install_profile --unstow
+    cmp "$mimeapps" "$tmp/after"
     [[ ! -L "$HOME/.bashrc" ]]
     grep -qx '# installer addition' "$fish_config"
     [[ ! -L "$HOME/.config/fish/conf.d/dotfiles.fish" ]]
