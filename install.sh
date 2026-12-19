@@ -326,11 +326,12 @@ main() {
             return 1
         fi
         DMS_PRIVESC=sudo dms-greeter sync
+        echo "[Greeter] Run 'dms-greeter status' after your next login so new group permissions apply."
     fi
 
     # Remind about root-owned PAM wiring on fresh installs.
     if [[ -f /etc/pam.d/greetd ]] && ! grep -q 'pam_oo7\.so' /etc/pam.d/greetd 2>/dev/null; then
-        echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so yet — see TIPS.md to enable automatic keyring unlock on login."
+        echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so directly. Your keyring may ask for a separate password."
     fi
 
     echo -e "\n${GREEN}[SUCCESS] Dotfiles deployed successfully for profile '${detected_profile}'.${NC}"

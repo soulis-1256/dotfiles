@@ -91,6 +91,7 @@ echo "sudo $*" >> "$HOME/greeter-actions"
 touch "$HOME/greetd-enabled"
 SUDO
 install_profile --greeter
+grep -Fq "'dms-greeter status' after your next login" "$tmp/log"
 grep -qx local "$HOME/.config/hypr/dms/outputs.lua"
 [[ "$(cat "$HOME/greeter-actions")" == $'sudo enable --compositor hyprland\nsudo systemctl enable greetd.service\nsudo sync' ]]
 > "$HOME/greeter-actions"

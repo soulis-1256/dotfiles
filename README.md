@@ -73,9 +73,9 @@ dotfiles/
    ```bash
    sudo pacman -S --needed stow git patch hyprland xdg-desktop-portal-hyprland \
                            xdg-desktop-portal-gtk adw-gtk-theme papirus-icon-theme \
-                           wl-clipboard cliphist ghostty fish oo7
+                           wl-clipboard cliphist ghostty fish oo7 localsend
    ```
-   *(Install `dux-files-bin` from AUR / Dux Labs repo for Dux Files; if `gnome-keyring` is preinstalled, remove it so `oo7` owns `org.freedesktop.secrets`, and wire `pam_oo7.so` into `/etc/pam.d/{greetd,login,passwd}` — see [`TIPS.md`](TIPS.md#7-secret-service--keyring-auto-unlock-oo7--greetd).)*
+   Install `dux-files-bin` from the AUR or Dux Labs repo for Dux Files. This setup uses oo7 for Secret Service. Automatic keyring unlock at password login requires `pam_oo7.so` in the login PAM stack. The installer leaves PAM unchanged.
 
 ### 2. Clone the Repository
 
@@ -120,17 +120,31 @@ The Dux desktop and the boot login screen are separate. The default install enab
 
 ```bash
 ./install.sh --greeter
-dms-greeter status
 systemctl is-enabled greetd.service
 ```
 
-`--greeter` uses `sudo` for greeter setup and automatically syncs your Dux theme, wallpaper and settings. Sync can grant the greeter group access to Dux and Quickshell directories. Your Fish alias stays unchanged. Confirm that greetd is enabled before rebooting. Select **Hyprland** at login. The UWSM session requires a separate `uwsm` installation. From a text console, `start-hyprland` starts a session directly.
+`--greeter` uses `sudo` for greeter setup and automatically syncs your Dux theme, wallpaper and settings. Sync can grant the greeter group access to Dux and Quickshell directories. Your Fish alias stays unchanged. Confirm that greetd is enabled before rebooting.
+
+Run `dms-greeter status` **after the next login**. A session started before you joined the `greeter` group can report missing links and permission denied for the greeter cache. If only the video wallpaper source is missing and you use a static background, you can ignore that warning.
+
+Select **Hyprland** at login. This configuration starts `hyprland-session.target` itself. The greeter can list **Hyprland (uwsm-managed)** even when the optional [UWSM](https://wiki.hypr.land/useful-utilities/uwsm/) executable is missing. In that case the session exits immediately. From a text console, `start-hyprland` starts a session directly.
 
 **Refresh rate, position, rotation, scaling and VRR are local to each machine.** Dux writes them to `~/.config/hypr/dms/outputs.lua`. Git deliberately ignores this file. The desktop profile assigns workspaces to DP-1 and DP-2 but leaves their modes to Dux. On a fresh install the preferred mode can be 60 Hz even on a high-refresh display.
 
 Open Dux display settings, choose the resolution and refresh rate for each output, arrange the displays and apply. Check the active modes inside Hyprland with `hyprctl monitors`. When reinstalling on identical hardware, you can also restore your saved `outputs.lua` before starting Hyprland.
 
 The installer prepares the custom launcher for the next start of `dms.service`. If you installed during a running Hyprland session, save your work and log out and back in. To check for missing widgets in that session, run `dms ipc call plugins list` and `journalctl --user -b -u dms.service`.
+
+### 6. Receive files with LocalSend
+
+The Hyprland rules control window placement only. [LocalSend](https://github.com/localsend/localsend#setup) uses port 53317 for UDP discovery and TCP transfers by default. If UFW blocks a phone on your trusted LAN, use its Wi-Fi IPv4 address and the PC's receiving interface in place of the examples below.
+
+```bash
+ip -4 route get 192.168.1.50
+/usr/bin/sudo ufw allow in on enp3s0 from 192.168.1.50 to any port 53317 comment LocalSend
+```
+
+Use the interface after `dev` in the first command. Keep LocalSend open on both devices and retry the transfer. If the phone's address changes, remove the old rule with `/usr/bin/sudo ufw delete allow in on enp3s0 from 192.168.1.50 to any port 53317` and add the new one. The installer leaves firewall changes to the machine owner.
 
 ---
 
