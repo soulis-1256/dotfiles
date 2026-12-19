@@ -22,6 +22,7 @@ DRY_RUN=false
 UNSTOW=false
 BACKUP=true
 GREETER=false
+SKIP_OO7_PAM=false
 PROFILE=""
 
 print_header() {
@@ -37,6 +38,7 @@ Options:
     -p, --profile NAME   Force a specific profile: 'desktop', 'laptop', or 'common'
     -D, --unstow         Remove symlinks created by Stow
     --greeter            Configure Dux on Hyprland at boot and sync the login theme
+    --skip-oo7-pam       Do not configure pam_oo7.so in /etc/pam.d/{greetd,login,passwd}
     --no-backup          Fail on existing files instead of backing them up
     -h, --help           Show this help message
 
@@ -68,6 +70,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --greeter)
             GREETER=true
+            shift
+            ;;
+        --skip-oo7-pam)
+            SKIP_OO7_PAM=true
             shift
             ;;
         --no-backup)
@@ -199,6 +205,139 @@ backup_conflicts() {
     done
 }
 
+# Compute an idempotent line-level pam_oo7.so update for a PAM file.
+# Prints the updated content to stdout and returns 0 if changed, 1 if unchanged.
+render_oo7_pam_file() {
+    local service="$1"
+    local src="$2"
+    local tmp
+    tmp="$(mktemp)"
+
+    awk -v svc="$service" '
+        function has_line(re) {
+            for (i = 1; i <= n; i++) if (lines[i] ~ re) return 1
+            return 0
+        }
+        { lines[++n] = $0 }
+        END {
+            need_auth = (svc == "greetd" || svc == "login") && !has_line("^-?auth[[:space:]]+.*pam_oo7\\.so")
+            need_sess = (svc == "greetd" || svc == "login") && !has_line("^-?session[[:space:]]+.*pam_oo7\\.so")
+            need_pass = (svc == "login" || svc == "passwd") && !has_line("^-?password[[:space:]]+.*pam_oo7\\.so")
+            if (!need_auth && !need_sess && !need_pass) exit 1
+
+            for (i = 1; i <= n; i++) {
+                print lines[i]
+                if (need_auth && lines[i] ~ /^[[:space:]]*auth[[:space:]]+include[[:space:]]+system-local-login([[:space:]]|$)/) {
+                    print "-auth      optional     pam_oo7.so"
+                    need_auth = 0
+                } else if (need_sess && lines[i] ~ /^[[:space:]]*session[[:space:]]+include[[:space:]]+system-local-login([[:space:]]|$)/) {
+                    print "-session   optional     pam_oo7.so auto_start"
+                    need_sess = 0
+                } else if (need_pass && svc == "login" && lines[i] ~ /^[[:space:]]*password[[:space:]]+include[[:space:]]+system-local-login([[:space:]]|$)/) {
+                    print "-password  optional     pam_oo7.so"
+                    need_pass = 0
+                } else if (need_pass && svc == "passwd" && lines[i] ~ /^[[:space:]]*password[[:space:]]+include[[:space:]]+system-auth([[:space:]]|$)/) {
+                    print "-password\toptional\tpam_oo7.so"
+                    need_pass = 0
+                }
+            }
+            if (need_auth || need_sess || need_pass) exit 2
+        }
+    ' "$src" > "$tmp"
+    local rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        cat "$tmp"
+    fi
+    rm -f "$tmp"
+    return "$rc"
+}
+
+configure_oo7_pam() {
+    local pam_dir="${OO7_PAM_DIR:-/etc/pam.d}"
+    local pam_module="${OO7_PAM_MODULE:-/usr/lib/security/pam_oo7.so}"
+    local use_sudo=true
+    [[ -n "${OO7_PAM_DIR:-}" ]] && use_sudo=false
+
+    if [[ ! -f "$pam_module" ]]; then
+        echo -e "${YELLOW}[Warning]${NC} $pam_module not found; skipping oo7 PAM setup. Install oo7 so Brave/Chromium do not hang on a locked keyring." >&2
+        return 0
+    fi
+
+    local stage_dir=""
+    local services=(greetd login passwd)
+    local to_update=()
+    local svc src rendered rc
+
+    for svc in "${services[@]}"; do
+        src="$pam_dir/$svc"
+        [[ -f "$src" ]] || continue
+        set +e
+        rendered="$(render_oo7_pam_file "$svc" "$src")"
+        rc=$?
+        set -e
+        if [[ "$rc" -eq 0 ]]; then
+            if [[ "$DRY_RUN" == true ]]; then
+                echo -e "${YELLOW}[oo7 PAM Preview]${NC} Would add pam_oo7.so to $src"
+                continue
+            fi
+            if [[ -z "$stage_dir" ]]; then
+                stage_dir="$(mktemp -d)"
+                mkdir -p "$stage_dir/backup" "$stage_dir/new"
+            fi
+            cp -a "$src" "$stage_dir/backup/$svc"
+            printf '%s\n' "$rendered" > "$stage_dir/new/$svc"
+            to_update+=("$svc")
+        elif [[ "$rc" -eq 2 ]]; then
+            echo -e "${YELLOW}[Warning]${NC} Could not find expected include lines in $src; leaving it unchanged." >&2
+        fi
+    done
+
+    if [[ "${#to_update[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    if [[ "$use_sudo" == true ]] && ! command -v sudo >/dev/null; then
+        echo -e "${YELLOW}[Warning]${NC} sudo is not available; skipping oo7 PAM setup for: ${to_update[*]}" >&2
+        rm -rf "$stage_dir"
+        return 0
+    fi
+
+    local sudo_cmd=()
+    [[ "$use_sudo" == true ]] && sudo_cmd=(sudo)
+
+    echo "[oo7 PAM] Adding pam_oo7.so to: ${to_update[*]}"
+    for svc in "${to_update[@]}"; do
+        "${sudo_cmd[@]}" install -m 644 "$stage_dir/new/$svc" "$pam_dir/$svc"
+    done
+
+    # Validate greetd and login when running against the real /etc/pam.d.
+    if [[ "$use_sudo" == true ]] && command -v dms >/dev/null; then
+        local valid=true
+        for svc in "${to_update[@]}"; do
+            if [[ "$svc" == "greetd" || "$svc" == "login" ]]; then
+                if ! dms auth validate --service "$svc" >/dev/null 2>&1; then
+                    echo -e "${RED}[Error]${NC} PAM validation failed for $svc; rolling back changes." >&2
+                    valid=false
+                    break
+                fi
+            fi
+        done
+        if [[ "$valid" == false ]]; then
+            for svc in "${to_update[@]}"; do
+                "${sudo_cmd[@]}" install -m 644 "$stage_dir/backup/$svc" "$pam_dir/$svc" || {
+                    echo -e "${RED}[Error]${NC} Failed to restore $pam_dir/$svc from $stage_dir/backup/$svc" >&2
+                    return 1
+                }
+            done
+            rm -rf "$stage_dir"
+            return 1
+        fi
+    fi
+
+    rm -rf "$stage_dir"
+    echo "[oo7 PAM] Configured and validated. Keyring auto-unlock applies on next login."
+}
+
 # hyprctl needs HYPRLAND_INSTANCE_SIGNATURE; it is unset over SSH and on a TTY.
 hyprctl_reload() {
     if ! command -v hyprctl &>/dev/null; then
@@ -283,6 +422,9 @@ main() {
     fi
 
     if [[ "$DRY_RUN" == true ]]; then
+        if [[ "$SKIP_OO7_PAM" == false ]]; then
+            configure_oo7_pam
+        fi
         echo -e "\n${YELLOW}>>> DRY-RUN COMPLETE (No files were modified) <<<${NC}"
         return
     fi
@@ -329,9 +471,10 @@ main() {
         echo "[Greeter] Run 'dms-greeter status' after your next login so new group permissions apply."
     fi
 
-    # Remind about root-owned PAM wiring on fresh installs.
-    if [[ -f /etc/pam.d/greetd ]] && ! grep -q 'pam_oo7\.so' /etc/pam.d/greetd 2>/dev/null; then
-        echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so directly. Your keyring may ask for a separate password."
+    if [[ "$SKIP_OO7_PAM" == false ]]; then
+        configure_oo7_pam
+    elif [[ -f /etc/pam.d/greetd ]] && ! grep -q 'pam_oo7\.so' /etc/pam.d/greetd 2>/dev/null; then
+        echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so. Your keyring may stay locked and cause Brave/Chromium tabs to time out."
     fi
 
     echo -e "\n${GREEN}[SUCCESS] Dotfiles deployed successfully for profile '${detected_profile}'.${NC}"

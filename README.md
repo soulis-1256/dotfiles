@@ -75,7 +75,7 @@ dotfiles/
                            xdg-desktop-portal-gtk adw-gtk-theme papirus-icon-theme \
                            wl-clipboard cliphist ghostty fish oo7 localsend
    ```
-   Install `dux-files-bin` from the AUR or Dux Labs repo for Dux Files. This setup uses oo7 for Secret Service. Automatic keyring unlock at password login requires `pam_oo7.so` in the login PAM stack. The installer leaves PAM unchanged.
+   Install `dux-files-bin` from the AUR or Dux Labs repo for Dux Files. This setup uses oo7 for Secret Service. On fresh installs, `./install.sh` automatically wires `pam_oo7.so` into `/etc/pam.d/{greetd,login,passwd}` (idempotently, with backup and `dms auth validate` rollback) so password logins auto-unlock the keyring and browsers like Brave do not hang on a locked keyring. Use `--skip-oo7-pam` to opt out.
 
 ### 2. Clone the Repository
 
