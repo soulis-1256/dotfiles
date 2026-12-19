@@ -71,7 +71,7 @@ dotfiles/
 
 2. **Install Core System Packages** (Arch Linux / CachyOS):
    ```bash
-   sudo pacman -S --needed stow git hyprland hyprlock xdg-desktop-portal-hyprland \
+   sudo pacman -S --needed stow git hyprland xdg-desktop-portal-hyprland \
                            xdg-desktop-portal-gtk adw-gtk-theme papirus-icon-theme \
                            wl-clipboard cliphist ghostty fish oo7
    ```
