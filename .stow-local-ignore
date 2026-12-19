@@ -1,5 +1,6 @@
 README.*
-TIPS.*
+docs
+docs/*
 install.sh
 .git
 .gitignore
