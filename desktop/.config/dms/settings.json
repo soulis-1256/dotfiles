@@ -176,7 +176,7 @@
   "networkPreference": "wifi",
   "iconThemeDark": "Papirus-Dark",
   "cursorSettings": {
-    "theme": "Adwaita",
+    "theme": "System Default",
     "size": 24,
     "niri": {
       "hideWhenTyping": false,
@@ -442,16 +442,31 @@
           "enabled": true
         },
         {
-          "id": "cpuUsage",
+          "id": "sysmon",
           "enabled": true,
-          "minimumWidth": true
+          "popout": "processes",
+          "metrics": [
+            {
+              "device": "cpu",
+              "vals": [
+                "usage"
+              ]
+            }
+          ]
         },
         {
-          "id": "memUsage",
+          "id": "sysmon",
           "enabled": true,
-          "minimumWidth": true,
-          "showSwap": false,
-          "showInGb": true
+          "popout": "processes",
+          "metrics": [
+            {
+              "device": "memory",
+              "vals": [
+                "used"
+              ],
+              "percent": false
+            }
+          ]
         },
         {
           "id": "keyboard_layout_name",
@@ -671,7 +686,7 @@
   },
   "clipboardClickToPaste": true,
   "clipboardEnterToPaste": true,
-  "configVersion": 42,
+  "configVersion": 52,
   "radiusStrength": 25,
   "dockConfigs": [
     {
@@ -691,6 +706,7 @@
       "spacing": 8,
       "itemSpacing": 8,
       "margin": 0,
+      "notch": false,
       "bottomGap": 0,
       "transparency": 1,
       "followInterfaceStyle": true,
@@ -698,10 +714,12 @@
       "smartAutoHide": false,
       "useOverlayLayer": false,
       "editOnRightClick": false,
+      "showEditWidgetsInContextMenu": true,
       "showOnFullscreen": false,
       "openOnOverview": false,
       "groupByApp": true,
       "separatePinnedAndRunningApps": false,
+      "showRunningApps": true,
       "restoreSpecialWorkspaceOnClick": false,
       "isolateDisplays": false,
       "indicatorStyle": "circle",
@@ -775,7 +793,6 @@
   "systemTrayIconTintMode": "none",
   "reduceMotion": false,
   "springBounce": 1,
-  "animationDuration": 250,
   "notificationOverlayEnabled": false,
   "notificationIgnoreAppTimeout": false,
   "hyprlandGlowEnabled": false,
@@ -813,5 +830,8 @@
   "hyprlandBlurProportional": false,
   "mediaExcludePlayers": [
     "zen"
-  ]
+  ],
+  "motionDuration": 0,
+  "controlCenterColumns": 8,
+  "avatarRing": "none"
 }
