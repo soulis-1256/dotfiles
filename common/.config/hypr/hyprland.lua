@@ -29,8 +29,8 @@ hl.env("BROWSER", "zen-browser")
 
 -- DMS_STARTUP_BEGIN
 hl.on("hyprland.start", function()
-	hl.exec_cmd("dbus-update-activation-environment --systemd --all")
-	hl.exec_cmd("systemctl --user start hyprland-session.target")
+	-- Export the Wayland environment before systemd starts Dux.
+	hl.exec_cmd("dbus-update-activation-environment --systemd --all && systemctl --user start hyprland-session.target")
 end)
 -- DMS_STARTUP_END
 
@@ -272,19 +272,21 @@ hl.layer_rule({ match = { namespace = "^dms:.*" }, no_anim = true })
 ---- DMS FRAGMENTS -----
 -------------------------
 
--- DMS creates these per machine, sometimes only after the first login.
--- Keep errors in existing fragments visible.
-local function load_generated(name)
-	if package.searchpath(name, package.path) then
-		require(name)
-	end
+-- Dux looks for literal require lines. Keep them visible to its include
+-- checker while allowing first login before the local files exist.
+if package.searchpath("dms.colors", package.path) then
+	require("dms.colors")
+end
+if package.searchpath("dms.outputs", package.path) then
+	require("dms.outputs")
 end
 
-load_generated("dms.colors")
-load_generated("dms.outputs")
-
-load_generated("dms.layout")
-load_generated("dms.cursor")
+if package.searchpath("dms.layout", package.path) then
+	require("dms.layout")
+end
+if package.searchpath("dms.cursor", package.path) then
+	require("dms.cursor")
+end
 require("dms.binds")
 require("dms.binds-user")
 require("dms.binds-custom")
@@ -572,4 +574,6 @@ require("dms.float-placement")
 require("dms.hyprbars-rules")
 
 
-load_generated("dms.input")
+if package.searchpath("dms.input", package.path) then
+	require("dms.input")
+end

@@ -10,10 +10,15 @@ mkdir "$tmp/bin" "$tmp/runtime"
 export XDG_RUNTIME_DIR="$tmp/runtime"
 unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 # Never contact the real desktop or enable services during tests.
-for tool in systemctl hyprctl; do
+for tool in systemctl hyprctl greetd dms; do
     printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
     chmod +x "$tmp/bin/$tool"
 done
+cat > "$tmp/bin/dms-greeter" <<'GREETER'
+#!/bin/sh
+echo "$*" >> "$HOME/greeter-actions"
+GREETER
+chmod +x "$tmp/bin/dms-greeter"
 export PATH="$tmp/bin:$PATH"
 
 install_profile() {
@@ -65,6 +70,20 @@ for profile in desktop laptop common; do
 done
 
 profile=desktop
+export HOME="$tmp/greeter"
+mkdir "$HOME"
+install_profile --greeter --dry-run
+grep -q 'No saved modes' "$tmp/log"
+[[ ! -e "$HOME/greeter-actions" ]]
+expect_failure --greeter --unstow
+install_profile
+[[ ! -e "$HOME/greeter-actions" ]]
+echo 'local' > "$HOME/.config/hypr/dms/outputs.lua"
+install_profile --greeter
+grep -qx local "$HOME/.config/hypr/dms/outputs.lua"
+[[ "$(cat "$HOME/greeter-actions")" == $'enable --compositor hyprland\nsync' ]]
+echo "PASS greeter opt-in and local display settings"
+
 export HOME="$tmp/conflict"
 mkdir "$HOME"
 echo original > "$HOME/.bashrc"

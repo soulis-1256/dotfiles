@@ -9,6 +9,14 @@ unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME DMS_S
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config/dms"
 ln -s "$PWD/common/.config/dms/patches" "$HOME/.config/dms/patches"
 dms version
+# The Dux settings UI checks literal imports independently of Lua execution.
+mkdir -p "$HOME/.config/hypr/dms"
+ln -s "$PWD/common/.config/hypr/hyprland.lua" "$HOME/.config/hypr/hyprland.lua"
+for fragment in colors cursor input layout outputs; do
+    touch "$HOME/.config/hypr/dms/$fragment.lua"
+    dms config resolve-include hyprland "$fragment.lua" | grep -q '"included":true'
+done
+echo "PASS Dux recognizes all five generated Hyprland files"
 common/.local/bin/dms-patch-shell
 shell="$HOME/.local/share/dms-shell/patched"
 

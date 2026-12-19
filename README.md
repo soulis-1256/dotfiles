@@ -114,6 +114,24 @@ Hyprland can start before DMS generates its local configuration. For the optiona
 > * `./install.sh --profile desktop`
 > * `./install.sh --profile laptop`
 
+### 5. Set up the login screen and displays
+
+The Dux desktop and the boot login screen are separate. The default install enables the desktop for Hyprland sessions. To use the Dux greeter, install `greetd` and `dux-greeter-bin`, then run these commands as your normal user. The first command also deploys the dotfiles, so it can replace step 4.
+
+```bash
+./install.sh --greeter
+dms-greeter status
+systemctl is-enabled greetd.service
+```
+
+Dux prompts for administrative access to configure the system login screen and sync the current user's theme. Confirm that greetd is enabled before rebooting. Select **Hyprland** at login. The UWSM session requires a separate `uwsm` installation. From a text console, `start-hyprland` starts a session directly.
+
+**Refresh rate, position, rotation, scaling and VRR are local to each machine.** Dux writes them to `~/.config/hypr/dms/outputs.lua`. Git deliberately ignores this file. The desktop profile assigns workspaces to DP-1 and DP-2 but leaves their modes to Dux. On a fresh install the preferred mode can be 60 Hz even on a high-refresh display.
+
+Open Dux display settings, choose the resolution and refresh rate for each output, arrange the displays and apply. Check the active modes inside Hyprland with `hyprctl monitors`. When reinstalling on identical hardware, you can also restore your saved `outputs.lua` before starting Hyprland.
+
+The installer prepares the custom launcher for the next start of `dms.service`. If you installed during a running Hyprland session, save your work and log out and back in. To check for missing widgets in that session, run `dms ipc call plugins list` and `journalctl --user -b -u dms.service`.
+
 ---
 
 ## Management & Workflow

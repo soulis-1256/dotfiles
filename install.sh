@@ -21,6 +21,7 @@ NC='\033[0m'
 DRY_RUN=false
 UNSTOW=false
 BACKUP=true
+GREETER=false
 PROFILE=""
 
 print_header() {
@@ -35,6 +36,7 @@ Options:
     -n, --dry-run        Simulate deployment and test for conflicts (no changes made)
     -p, --profile NAME   Force a specific profile: 'desktop', 'laptop', or 'common'
     -D, --unstow         Remove symlinks created by Stow
+    --greeter            Configure greetd for Dux on Hyprland and sync the login screen
     --no-backup          Fail on existing files instead of backing them up
     -h, --help           Show this help message
 
@@ -62,6 +64,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -D|--unstow)
             UNSTOW=true
+            shift
+            ;;
+        --greeter)
+            GREETER=true
             shift
             ;;
         --no-backup)
@@ -124,6 +130,16 @@ detect_profile() {
 }
 
 check_prerequisites() {
+    if [[ "$GREETER" == true ]]; then
+        if [[ "$UNSTOW" == true ]]; then
+            echo "--greeter cannot be combined with --unstow" >&2
+            exit 2
+        fi
+        if ! command -v dms-greeter >/dev/null || ! command -v greetd >/dev/null; then
+            echo "Install greetd and dux-greeter-bin before using --greeter." >&2
+            exit 1
+        fi
+    fi
     if ! command -v stow &>/dev/null; then
         echo -e "${RED}Error: GNU Stow is not installed.${NC}"
         echo -e "Install it using: ${BOLD}sudo pacman -S stow${NC}"
@@ -240,6 +256,15 @@ main() {
     fi
 
     echo -e "\n${BOLD}Packages to deploy:${NC}   ${packages[*]}"
+    if [[ ! -s "$TARGET_DIR/.config/hypr/dms/outputs.lua" ]]; then
+        echo "[Displays] No saved modes. Set refresh rates and orientation in Dux display settings."
+    fi
+    if [[ "$GREETER" == true ]]; then
+        echo "[Greeter] Will run dms-greeter enable --compositor hyprland and dms-greeter sync."
+    elif ! grep -Eq '^[[:space:]]*command[[:space:]]*=.*dms-greeter' /etc/greetd/config.toml 2>/dev/null ||
+         ! systemctl is-enabled --quiet greetd.service 2>/dev/null; then
+        echo "[Greeter] Dux login screen is not configured for boot. See README.md or run ./install.sh --greeter."
+    fi
     if [[ "$BACKUP" == true ]]; then
         local plan
         if ! plan="$(stow "${stow_flags[@]}" --simulate --adopt -v "${packages[@]}" 2>&1)"; then
@@ -261,14 +286,42 @@ main() {
     stow "${stow_flags[@]}" -v "${packages[@]}"
     trap - EXIT
 
-    # Ensure DMS, oo7, and gamepad-clock user services are enabled
+    # Build once now so extraction and patch warnings reach the terminal.
+    # ExecStartPre reuses the result and rebuilds it after Dux upgrades.
+    if [[ -x /usr/bin/dms ]]; then
+        local shell_dir="$TARGET_DIR/.local/share/dms-shell/patched"
+        if ! command -v patch >/dev/null; then
+            echo "[Warning] Install the patch package to enable Dux customizations." >&2
+        elif ! "$TARGET_DIR/.local/bin/dms-patch-shell"; then
+            echo "[Warning] Dux shell preparation failed. Check the errors above before logging out." >&2
+        elif ! grep -q 'id: launcherFooter' "$shell_dir/Modules/AppDrawer/AppDrawerPopout.qml"; then
+            echo "[Warning] The custom launcher footer is missing. Run ./tests/dms.sh to check patch compatibility." >&2
+        else
+            echo "[Dux] Custom launcher prepared for the next Dux service start."
+        fi
+    fi
+
+    # Reload the new drop-in before enabling Dux for Hyprland sessions.
     if command -v systemctl &>/dev/null; then
-        systemctl --user list-unit-files dms.service &>/dev/null && systemctl --user enable dms.service >/dev/null 2>&1 || true
+        systemctl --user daemon-reload || echo "[Warning] Failed to reload user services." >&2
+        if ! dms systemd enable --compositor hyprland; then
+            echo "[Warning] Dux startup setup failed. Retry dms systemd enable --compositor hyprland." >&2
+        fi
         systemctl --user list-unit-files oo7-daemon.service &>/dev/null && systemctl --user enable oo7-daemon.service >/dev/null 2>&1 || true
         systemctl --user list-unit-files gamepad-clock.service &>/dev/null && systemctl --user enable gamepad-clock.service >/dev/null 2>&1 || true
     fi
 
-    # Remind about root-owned PAM wiring on fresh installs (install.sh stays rootless)
+    if [[ "$GREETER" == true ]]; then
+        # Run as the login user. Dux handles its own privilege prompts.
+        dms-greeter enable --compositor hyprland
+        dms-greeter sync
+        if ! systemctl is-enabled --quiet greetd.service; then
+            echo "greetd is still disabled. Check dms-greeter status before rebooting." >&2
+            return 1
+        fi
+    fi
+
+    # Remind about root-owned PAM wiring on fresh installs.
     if [[ -f /etc/pam.d/greetd ]] && ! grep -q 'pam_oo7\.so' /etc/pam.d/greetd 2>/dev/null; then
         echo -e "${YELLOW}[Note]${NC} /etc/pam.d/greetd does not reference pam_oo7.so yet — see TIPS.md to enable automatic keyring unlock on login."
     fi
