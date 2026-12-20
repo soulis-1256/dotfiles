@@ -564,7 +564,8 @@ local function super_tilde_action()
 	if active_workspace_has_fullscreen() then
 		hl.exec_cmd("dms ipc call control-center toggle")
 	else
-		hl.exec_cmd("ghostty")
+		-- Ask the running GTK instance over D-Bus. Fall back if activation fails.
+		hl.exec_cmd("ghostty +new-window || exec ghostty")
 	end
 end
 
