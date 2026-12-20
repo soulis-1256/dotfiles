@@ -86,6 +86,41 @@ Check for `active` and a list of your displays.
 - **Super + comma** opens Dux Settings. Set your display layout, scaling and refresh rates.
 - **Super + E** opens Dux Files.
 
+## LocalSend
+
+```bash
+paru -S --needed localsend
+```
+
+If you use UFW, [LocalSend](https://github.com/localsend/localsend#setup) needs inbound UDP for discovery and TCP for transfers on port 53317. Find your trusted LAN's IPv4 subnet and interface with `ip -4 route show scope link`.
+
+For example, if the route starts with `192.168.1.0/24 dev enp3s0`, run the following command. Substitute your own subnet and interface.
+
+```bash
+sudo ufw allow in on enp3s0 from 192.168.1.0/24 to any port 53317 comment LocalSend
+```
+
+This allows every device on that subnet to reach LocalSend through that interface, even when DHCP changes a device's address. Only use it on a trusted network.
+
+## Tailscale
+
+Install Tailscale, enable the service at boot and follow the sign-in link from `tailscale up`.
+
+```bash
+sudo pacman -S --needed tailscale
+sudo systemctl enable --now tailscaled.service
+sudo tailscale up
+tailscale status
+```
+
+Tailscale usually works with the default firewall. If peers use a relay, allowing [UDP 41641](https://tailscale.com/docs/reference/faq/firewall-ports) can help establish a direct connection.
+
+```bash
+sudo ufw allow 41641/udp comment 'Tailscale direct connections'
+```
+
+Only if you want UFW to allow **all inbound services** over the tailnet, run `sudo ufw allow in on tailscale0`. Tailscale also [manages its own firewall rules](https://tailscale.com/docs/reference/netfilter-modes). Check tailnet access policies before granting broad access.
+
 ## Gaming
 
 On Arch Linux, enable `[multilib]` in `/etc/pacman.conf` by uncommenting the section and its `Include` line.

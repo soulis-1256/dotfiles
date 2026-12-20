@@ -65,13 +65,13 @@ Steam's XWayland notifications can overlap the bar. [steam-toasts.lua](../common
 
 ## LocalSend cannot find a device
 
-Install the optional app with `paru -S --needed localsend`. Open it on both devices. [LocalSend](https://github.com/localsend/localsend#setup) uses port 53317 for UDP discovery and TCP transfers by default. Hyprland rules only affect window placement.
+Open [LocalSend](../README.md#localsend) on both devices. It uses port 53317 for UDP discovery and TCP transfers by default. Hyprland rules only affect window placement.
 
-If UFW blocks a phone on a trusted LAN, use the phone's actual IPv4 address and the interface shown after `dev`. The example uses `192.168.1.50` and `enp3s0`.
+If discovery stops working after a phone changes IP addresses, check whether UFW limits access to its old address.
 
 ```bash
-ip -4 route get 192.168.1.50
-/usr/bin/sudo ufw allow in on enp3s0 from 192.168.1.50 to any port 53317 comment LocalSend
+ip -4 route show scope link
+sudo ufw status numbered
 ```
 
-To remove the exception, repeat the rule with `delete` before `allow`. Remove the old rule if the phone's address changes. The installer leaves the firewall unchanged.
+On a trusted LAN, add the [LocalSend subnet rule](../README.md#localsend) and test a transfer. To remove an obsolete single-device rule, check the numbered list again and run `sudo ufw delete NUMBER` with that rule's current number. The installer leaves the firewall unchanged.

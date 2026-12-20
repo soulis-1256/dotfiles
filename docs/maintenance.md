@@ -49,6 +49,16 @@ Dux saves display settings in `~/.config/hypr/dms/outputs.lua`, outside Git. Che
 - Loupe uses `libheif` to open HEIC, HEIF and AVIF images. Dux Files also offers image previews.
 - The `vlc` package installs the player. `vlc-plugin-ffmpeg` adds codec support and `vlc-plugin-freetype` renders subtitles and on-screen text. For the full set of plugins, install `vlc-plugins-all` alongside `vlc`.
 
+## Fortnite FPS limit
+
+For the 180 Hz display, set both gameplay and lobby limits to 178 FPS. Launch Fortnite once through Epic Games Launcher, then close the game and run the following command.
+
+```bash
+sed -i -e 's/^FrameRateLimit=[0-9.]*/FrameRateLimit=178.000000/' \
+    -e 's/^FrontendFrameRateLimit=[0-9]*/FrontendFrameRateLimit=178/' \
+    "$HOME/.local/share/com.epicgames.eglv2/compat/compatdata/Fortnite/pfx/drive_c/users/steamuser/AppData/Local/FortniteGame/Saved/Config/WindowsClient/GameUserSettings.ini"
+```
+
 ## After an upgrade
 
 This configuration targets Hyprland 0.57 and Dux 2.2.1. Before `dms.service` starts, [dms-patch-shell](../common/.local/bin/dms-patch-shell) extracts the UI from the stock `dms` binary, applies [the shared patches](../common/.config/dms/patches/) to a cached copy and prepares `DMS_SHELL_DIR`. Both profiles use the same [plugins](../common/.config/dms/plugins/).
