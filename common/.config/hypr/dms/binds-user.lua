@@ -1,7 +1,5 @@
 -- DMS user keybind overrides (edit via Control Center or dms; do not remove this header)
 
-hl.unbind("Print")
-hl.bind("Print", hl.dsp.exec_cmd("dms screenshot --no-confirm -d /tmp"), { description = "dms screenshot" })
 hl.unbind("SUPER + L")
 hl.bind("SUPER + L", hl.dsp.exec_cmd("dms ipc call lock lock"), { description = "Lock screen" })
 hl.unbind("SUPER + SUPER_L")

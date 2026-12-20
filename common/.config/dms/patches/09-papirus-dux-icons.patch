@@ -1,0 +1,46 @@
+--- a/Services/IconThemeService.qml
++++ b/Services/IconThemeService.qml
+@@ -179,7 +179,31 @@
+         return bare !== url ? "svg:" + bare : value;
+     }
+ 
++    // Keep Dux's own artwork for other themes and for missing Papirus icons.
++    readonly property var papirusIcons: {
++        const icons = Object.create(null);
++        if (!managedTheme.startsWith("Papirus"))
++            return icons;
++        revision;
++        const aliases = {
++            "dev.duxlabs.files": "system-file-manager",
++            "dev.duxlabs.shell.settings": "preferences-system",
++            "dev.duxlabs.shell.notepad": "accessories-text-editor",
++            "dev.duxlabs.shell.sysmon": "utilities-system-monitor",
++            "dev.duxlabs.shell.colorpicker": "gpick",
++            "dev.duxlabs.shell.qr": "qtqr"
++        };
++        for (const id in aliases) {
++            if (Quickshell.iconFile(aliases[id]))
++                icons[id] = aliases[id];
++        }
++        return icons;
++    }
++
+     function resolve(name) {
++        const alias = papirusIcons[name];
++        if (alias)
++            return Paths.toFileUrl(Quickshell.iconFile(alias));
+         const tinted = _tintedDuxApps[name];
+         if (tinted)
+             return tinted;
+--- a/Services/AppSearchService.qml
++++ b/Services/AppSearchService.qml
+@@ -194,7 +194,8 @@
+ 
+     // A theme icon is held by name: a file path into a generated theme is gone two generations later.
+     function _builtInIcon(name) {
+-        return IconThemeService.drawsShellEntries ? "dev.duxlabs.shell." + name : "svg:" + BuiltInIcons.url(name, IconThemeService.builtInTones);
++        const id = "dev.duxlabs.shell." + name;
++        return IconThemeService.papirusIcons[id] || (IconThemeService.drawsShellEntries ? id : "svg:" + BuiltInIcons.url(name, IconThemeService.builtInTones));
+     }
+ 
+     // DMS windows share one app id, so the title tells them apart, as in the dock. Empty for any other window.

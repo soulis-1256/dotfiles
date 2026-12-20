@@ -547,5 +547,6 @@
   "scrollTitleEnabled": true,
   "centeringMode": "geometric",
   "matugenSeedColor": "#ff0000",
-  "matugenContrast": 0
+  "matugenContrast": 0,
+  "screenshotConfirmRegion": false
 }

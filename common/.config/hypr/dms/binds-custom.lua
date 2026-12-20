@@ -604,7 +604,7 @@ hl.define_submap("game_locked", function()
 
 	bind_discord_shortcuts()
 
-	hl.bind("Print", hl.dsp.exec_cmd("dms screenshot --no-confirm -d /tmp"), { description = "dms screenshot" })
+	hl.bind("Print", hl.dsp.exec_cmd("dms screenshot"), { description = "dms screenshot" })
 
 	local game_overlay = (os.getenv("HOME") or "/home/soulis") .. "/.local/bin/dms-game-overlay"
 	hl.bind("SUPER + grave", hl.dsp.exec_cmd(game_overlay), { description = "Toggle Game Control Center" })

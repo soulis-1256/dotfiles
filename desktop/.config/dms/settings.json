@@ -773,7 +773,7 @@
   "connectedFrameBarStyleBackups": {},
   "frameEnabled": false,
   "matugenSpec": "2021",
-  "radiusMode": "scale",
+  "radiusMode": "fixed",
   "blurStrength": 0,
   "floatingWindowTitleBars": true,
   "launcherStyle": "full",
@@ -834,5 +834,13 @@
   ],
   "motionDuration": 0,
   "controlCenterColumns": 8,
-  "avatarRing": "none"
+  "avatarRing": "none",
+  "screenshotCursor": false,
+  "screenshotConfirmRegion": false,
+  "screenshotAnnotate": true,
+  "screenshotHud": "auto",
+  "screenshotClipboard": true,
+  "screenshotSaveFile": false,
+  "darkSurfaceStyle": "standard",
+  "settingsWindowLayout": "integrated"
 }
