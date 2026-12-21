@@ -89,7 +89,7 @@ end)
 
 -- 4. Pin all games to primary monitor DP-1 on Desktop
 hl.window_rule({
-	match = { class = "^(steam_app_.*|.*\\.exe.*)$" },
+	match = { class = "^(steam_app_.*|.*\\.exe.*|pengvin-title)$" },
 	monitor = "DP-1",
 })
 hl.window_rule({

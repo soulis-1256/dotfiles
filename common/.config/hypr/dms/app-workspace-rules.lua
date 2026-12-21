@@ -59,6 +59,16 @@ hl.window_rule({
 	suppress_event = "fullscreenoutput",
 })
 
+-- GTA VI via PengVIn (native Wayland): open silently on workspace 9; fullscreen is
+-- applied right after map/overflow by ensure_pengvin_fullscreen() because Hyprland
+-- drops pre-map xdg_toplevel.set_fullscreen on silent background workspaces.
+hl.window_rule({
+	match = { class = "^(pengvin-title)$" },
+	immediate = true,
+	workspace = "9 silent",
+	no_initial_focus = true,
+})
+
 -- Fortnite (Epic Games Launcher / Proton — XWayland or native WineWayland) on workspace 9
 hl.window_rule({
 	match = { class = "^(steam_proton|fortniteclient-win64-shipping\\.exe)$", title = "^(Fortnite.*)$" },
@@ -92,6 +102,9 @@ local function game_identity(w)
 	local title = (w.title or w.initial_title or ""):lower()
 	if (cls == "steam_proton" or cls == "fortniteclient-win64-shipping.exe") and title:match("^fortnite") then
 		return "fortnite"
+	end
+	if cls == "pengvin-title" then
+		return "pengvin-title"
 	end
 	if cls:match("^steam_app_") then
 		return cls
@@ -187,9 +200,20 @@ local function maybe_overflow_game(w)
 		return
 	end
 
+	local was_fullscreen = w.fullscreen == 2 or w.fullscreen == 3 or w.fullscreen == true or my_id == "pengvin-title"
 	pcall(function()
 		hl.dispatch(hl.dsp.window.move({ workspace = tostring(target_ws), window = w, silent = true }))
 	end)
+	if was_fullscreen then
+		pcall(function()
+			hl.dispatch(hl.dsp.window.fullscreen_state({
+				window = w,
+				internal = 2,
+				client = 2,
+				action = "set",
+			}))
+		end)
+	end
 
 	local label = (w.title and w.title ~= "") and w.title or (w.class or "Game")
 	hl.exec_cmd(
@@ -198,6 +222,52 @@ local function maybe_overflow_game(w)
 			.. " "
 			.. shell_quote("Workspace " .. tostring(GAME_PRIMARY_WS) .. " already has a game")
 	)
+end
+
+local pengvin_fs_seen = {}
+
+local function apply_pengvin_fullscreen(addr)
+	local live = hl.get_window("address:" .. addr)
+	if not live or not live.mapped or live.hidden then
+		return false
+	end
+	if live.fullscreen == 2 or live.fullscreen == 3 or live.fullscreen == true then
+		return true
+	end
+	local ws = live.workspace
+	if ws and ws.has_fullscreen then
+		return false
+	end
+	pcall(function()
+		hl.dispatch(hl.dsp.window.fullscreen_state({
+			window = live,
+			internal = 2,
+			client = 2,
+			action = "set",
+		}))
+	end)
+	return true
+end
+
+local function ensure_pengvin_fullscreen(w)
+	if not w or not w.mapped or w.hidden then
+		return
+	end
+	if game_identity(w) ~= "pengvin-title" then
+		return
+	end
+	local addr = win_addr(w)
+	if not addr or pengvin_fs_seen[addr] then
+		return
+	end
+	pengvin_fs_seen[addr] = true
+	hl.timer(function()
+		if not apply_pengvin_fullscreen(addr) then
+			hl.timer(function()
+				apply_pengvin_fullscreen(addr)
+			end, { timeout = 300, type = "oneshot" })
+		end
+	end, { timeout = 50, type = "oneshot" })
 end
 
 -- Pre-seed already-open games so config reloads never reshuffle existing sessions.
@@ -209,17 +279,27 @@ for _, existing in ipairs(hl.get_windows() or {}) do
 		local a = win_addr(existing)
 		if a then
 			game_overflow_seen[a] = true
+			if game_identity(existing) == "pengvin-title" then
+				pengvin_fs_seen[a] = true
+			end
 		end
 	end
 end
 
-hl.on("window.open", maybe_overflow_game)
-hl.on("window.class", maybe_overflow_game)
+hl.on("window.open", function(w)
+	maybe_overflow_game(w)
+	ensure_pengvin_fullscreen(w)
+end)
+hl.on("window.class", function(w)
+	maybe_overflow_game(w)
+	ensure_pengvin_fullscreen(w)
+end)
 hl.on("window.title", maybe_overflow_game)
 hl.on("window.close", function(w)
 	local a = win_addr(w)
 	if a then
 		game_overflow_seen[a] = nil
+		pengvin_fs_seen[a] = nil
 	end
 end)
 
