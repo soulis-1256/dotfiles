@@ -32,6 +32,13 @@ hl.window_rule({
 	no_initial_focus = true,
 })
 
+-- PengVIn Launcher on 6. Games use the separate pengvin-title rule below.
+hl.window_rule({
+	match = { class = "^(pengvin)$" },
+	workspace = "6 silent",
+	no_initial_focus = true,
+})
+
 -- Spotify as floating centered scratchpad (toggled with Super+S in binds-custom.lua)
 hl.window_rule({
 	match = { class = "^([sS]potify)$" },
