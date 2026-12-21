@@ -1,7 +1,7 @@
 {
     "id": "gameOverlay",
     "name": "Game Overlay",
-    "description": "Restores Exclusive keyboard focus for Control Center over fullscreen games",
+    "description": "Shows the gamepad clock and manages Control Center focus over fullscreen games",
     "version": "1.0.0",
     "author": "soulis",
     "type": "daemon",

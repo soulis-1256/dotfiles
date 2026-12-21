@@ -203,6 +203,9 @@
   "notificationHistoryMaxAgeDays": 3,
   "osdMicMuteEnabled": false,
   "osdCapsLockEnabled": false,
+  "osdPositionOverrides": {
+    "gameClock": 4
+  },
   "powerMenuActions": [
     "reboot",
     "logout",

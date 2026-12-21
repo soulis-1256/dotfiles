@@ -1,10 +1,12 @@
 import QtQuick
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Common
 import qs.Services
 import qs.Modules.Plugins
+import qs.Widgets
 
 PluginComponent {
     id: root
@@ -12,6 +14,47 @@ PluginComponent {
     readonly property var log: Log.scoped("GameOverlay")
     property var popoutService: null
     readonly property var cc: PopoutService.controlCenterPopout
+
+    signal clockRequested()
+
+    IpcHandler {
+        target: "gameOverlay"
+
+        function showClock(): void {
+            root.clockRequested();
+        }
+    }
+
+    Variants {
+        model: SettingsData.getFilteredScreens("osd")
+
+        DOSD {
+            id: clockOsd
+            osdKind: "gameClock"
+            autoHideInterval: 2000
+            osdWidth: Theme.fontSizeDisplay * 4.5
+            osdHeight: Theme.fontSizeDisplay * 2
+
+            Connections {
+                target: root
+                // DOSD.show() only resets the timer while the clock is visible.
+                function onClockRequested() { clockOsd.show(); }
+            }
+
+            content: StyledText {
+                SystemClock {
+                    id: clock
+                    precision: SystemClock.Minutes
+                }
+
+                text: Qt.formatTime(clock.date, "HH:mm")
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeDisplay
+                font.weight: Theme.fontWeightMedium
+                font.features: ({ "tnum": 1 })
+            }
+        }
+    }
 
     readonly property var ccTargetScreen: cc ? (cc.triggerScreen ?? cc.screen ?? CompositorService.getFocusedScreen()) : CompositorService.getFocusedScreen()
     readonly property string ccScreenName: ccTargetScreen ? (ccTargetScreen.name ?? "") : ""
