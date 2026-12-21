@@ -155,6 +155,9 @@ hl.device({
 hl.animation({ leaf = "windowsIn", enabled = true, speed = 3, bezier = "default" })
 hl.animation({ leaf = "windowsOut", enabled = true, speed = 3, bezier = "default" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 5, bezier = "default" })
+-- Hyprland reverses the direction on exit, so "bottom" sends the scratchpad back up.
+hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 2.5, bezier = "default", style = "slidefadevert top 10%" })
+hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 2.5, bezier = "default", style = "slidefadevert bottom 10%" })
 hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, bezier = "default" })
 hl.animation({ leaf = "fade", enabled = true, speed = 3, bezier = "default" })
 hl.animation({ leaf = "border", enabled = true, speed = 3, bezier = "default" })
