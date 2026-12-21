@@ -1,34 +1,28 @@
 --- a/Modules/DBar/DBarBody.qml
 +++ b/Modules/DBar/DBarBody.qml
-@@ -219,6 +219,10 @@
+@@ -219,6 +219,12 @@
              PopoutManager.dismissAllForScreen(screenName);
              BarWidgetService.startBarEdit(_barId, screenName);
              return true;
 +        case "cpu":
 +        case "cpu-widget":
 +        case "processlist":
-+            return triggerCpuWidgetCentered();
++        case "sysmon":
++        case "system-monitor":
++            return triggerSystemMonitor();
          case "toggle-mute":
              if (!AudioService.sink?.audio)
                  return false;
-@@ -228,12 +232,32 @@
+@@ -228,12 +234,24 @@
          return false;
      }
 
-+    function triggerCpuWidgetCentered() {
-+        const loader = PopoutService.processListPopoutLoader;
-+        if (!loader || !screen)
-+            return false;
-+        loader.active = true;
-+        const popout = loader.item;
-+        if (!popout)
-+            return false;
-+        if (!popout.shouldBeVisible)
-+            popout.configure({style: "processes"});
-+        popout.triggerScreen = screen;
-+        popout.setBarContext(-1, 0);
-+        popout.setTriggerPosition(screen.width / 2, screen.height / 2, 0, "center", screen, -1, 0, 0, barConfig, null);
-+        PopoutManager.requestPopout(popout, undefined, "cpu");
++    function triggerSystemMonitor() {
++        if (PopoutService.processListModal) {
++            PopoutService.processListModal.focusOrToggle();
++            return true;
++        }
++        PopoutService.toggleProcessListModal();
 +        return true;
 +    }
 +
@@ -41,12 +35,12 @@
 +        else if (button === Qt.RightButton) {
 +            action = barConfig?.rightClickAction ?? "none";
 +            if (action === "none")
-+                return triggerCpuWidgetCentered();
++                return triggerSystemMonitor();
 +        }
          return action ? runBarClickAction(action, clickItem, clickX, clickY) : false;
      }
 
-@@ -1353,6 +1377,10 @@
+@@ -1353,6 +1371,10 @@
              hoverEnabled: topBarCore.autoHide && !inOverview && !topBarCore.popoutPinsReveal
              acceptedButtons: barWindow.clickThroughEnabled || barWindow.isIsland ? Qt.NoButton : Qt.RightButton
              enabled: !inOverview && (topBarCore.autoHide || !barWindow.clickThroughEnabled)

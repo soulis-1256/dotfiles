@@ -221,7 +221,7 @@
       "DP-1"
     ],
     "systemTray": [
-      "DP-1"
+      "all"
     ],
     "notifications": [
       "DP-1"
@@ -431,11 +431,16 @@
       "centerWidgets": [],
       "rightWidgets": [
         {
-          "id": "customWeather",
-          "enabled": true
+          "id": "systemTray",
+          "enabled": true,
+          "trayUseInlineExpansion": false,
+          "trayAutoOverflow": true,
+          "trayPopupSingleLine": true,
+          "trayMaxVisibleItems": 0,
+          "overflowMode": "section"
         },
         {
-          "id": "systemTray",
+          "id": "customWeather",
           "enabled": true
         },
         {
@@ -477,6 +482,10 @@
             "us": "ENG",
             "gr": "ΕΛ"
           }
+        },
+        {
+          "id": "localLlm",
+          "enabled": true
         },
         {
           "id": "controlCenterButton",

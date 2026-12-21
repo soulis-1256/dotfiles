@@ -15,7 +15,11 @@ PluginComponent {
 
     readonly property var ccTargetScreen: cc ? (cc.triggerScreen ?? cc.screen ?? CompositorService.getFocusedScreen()) : CompositorService.getFocusedScreen()
     readonly property string ccScreenName: ccTargetScreen ? (ccTargetScreen.name ?? "") : ""
+    readonly property bool overlayActive: cc !== null && (cc.shouldBeVisible || cc.isClosing) && !cc.anyModalOpen && root.hasFullscreenOnTargetScreen
     readonly property bool exclusiveActive: cc !== null && cc.shouldBeVisible && cc.customKeyboardFocus === WlrKeyboardFocus.Exclusive
+    readonly property var dismissWindow: (cc && cc.contentWindow && cc.contentWindow.dismissWindows && cc.contentWindow.dismissWindows.length > 0)
+        ? cc.contentWindow.dismissWindows[0]
+        : null
 
     property string _pendingFocusWindow: ""
     property string _pendingFocusMonitor: ""
@@ -141,57 +145,49 @@ PluginComponent {
         }
     }
 
-    onCcChanged: hookControlCenter()
-
-    function hookControlCenter() {
-        if (!cc)
-            return;
-
-        // Fullscreen games keep an active pointer constraint that Hyprland will not
-        // hit-test overlays against. Exclusive keyboard on both the overlay surface
-        // and its backdrop drops that constraint so Control Center receives mouse focus
-        // over games, and clicking outside dismisses it back to the game.
-        cc.customKeyboardFocus = Qt.binding(() => {
-            if (cc.anyModalOpen)
-                return WlrKeyboardFocus.None;
-            if (!cc.shouldBeVisible)
-                return null;
-            return root.hasFullscreenOnTargetScreen ? WlrKeyboardFocus.Exclusive : null;
-        });
+    // Fullscreen games keep an active pointer constraint that Hyprland will not
+    // hit-test overlays against. Exclusive keyboard on the overlay surface drops
+    // that constraint so Control Center receives mouse focus over games, and
+    // clicking outside dismisses it back to the game.
+    Binding {
+        target: root.cc
+        property: "customKeyboardFocus"
+        value: WlrKeyboardFocus.Exclusive
+        when: root.cc !== null && root.cc.shouldBeVisible && !root.cc.anyModalOpen && root.hasFullscreenOnTargetScreen
+        restoreMode: Binding.RestoreBindingOrValue
     }
 
+    // Hyprland renders real fullscreen (fs=2) windows above the Top layer.
+    // DPopoutSurface derives its WlrLayershell.layer from DPopoutHost.effectivePopoutLayer
+    // (which reads cc.triggerUsesOverlayLayer) when attaching via showSurfaceAction,
+    // after shouldBeVisible flips true and setTriggerPosition() has already run.
+    // Keep it elevated through isClosing so the close animation stays above fullscreen.
+    Binding {
+        target: root.cc
+        property: "triggerUsesOverlayLayer"
+        value: true
+        when: root.overlayActive
+        restoreMode: Binding.RestoreBindingOrValue
+    }
+
+    // Re-assert overlay layer if setTriggerPosition() runs while already visible.
     Connections {
-        target: PopoutService
-        function onControlCenterPopoutChanged() {
-            root.hookControlCenter();
+        target: root.cc
+        function onTriggerUsesOverlayLayerChanged() {
+            if (root.overlayActive && root.cc && !root.cc.triggerUsesOverlayLayer)
+                root.cc.triggerUsesOverlayLayer = true;
         }
     }
 
-    // Hyprland renders real fullscreen (fs=2) windows above the Top layer, so
-    // Control Center and its backdrop must move to the Overlay layer while a
-    // fullscreen window is active on the target screen.
+    // Non-Hyprland compositors with bounded popout surfaces use a separate
+    // dismissal surface; mirror Exclusive focus onto it when present so outside
+    // clicks still dismiss the Control Center cleanly.
     Binding {
-        target: cc ? cc.contentWindow : null
-        property: "WlrLayershell.layer"
-        value: WlrLayer.Overlay
-        when: cc !== null && !cc.anyModalOpen && root.hasFullscreenOnTargetScreen
-    }
-
-    Binding {
-        target: cc ? cc.backgroundWindow : null
-        property: "WlrLayershell.layer"
-        value: WlrLayer.Overlay
-        when: cc !== null && cc.backgroundWindow !== cc.contentWindow && !cc.anyModalOpen && root.hasFullscreenOnTargetScreen
-    }
-
-    // Hyprland routes all pointer motion to Exclusive surfaces. When the popout
-    // is in Exclusive mode over a fullscreen game, its backgroundWindow must also
-    // request Exclusive or clicks outside the panel will be dropped instead of dismissing.
-    Binding {
-        target: cc ? cc.backgroundWindow : null
+        target: root.dismissWindow
         property: "WlrLayershell.keyboardFocus"
-        value: (cc && cc.customKeyboardFocus === WlrKeyboardFocus.Exclusive) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-        when: cc !== null && cc.shouldBeVisible
+        value: WlrKeyboardFocus.Exclusive
+        when: root.dismissWindow !== null && root.exclusiveActive
+        restoreMode: Binding.RestoreBindingOrValue
     }
 
     // While Control Center holds Exclusive keyboard over a fullscreen game,
@@ -242,12 +238,5 @@ PluginComponent {
                 }
             }
         }
-    }
-
-    Component.onCompleted: {
-        if (PopoutService.controlCenterLoader && !PopoutService.controlCenterLoader.active) {
-            PopoutService.controlCenterLoader.active = true;
-        }
-        root.hookControlCenter();
     }
 }
