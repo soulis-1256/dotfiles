@@ -7,6 +7,7 @@ UPSTREAM_DIR="${STATE_DIR}/upstream"
 PATCHED_DIR="${STATE_DIR}/patched"
 UPSTREAM_STAMP="${UPSTREAM_DIR}/.dms-bin.stamp"
 PATCHED_STAMP="${PATCHED_DIR}/.dms-state.stamp"
+WEATHER_DIR="${HOME}/.config/dms/plugins/customWeather"
 
 PATCH_DIR="${HOME}/.config/dms/patches"
 if [[ ! -d "$PATCH_DIR" ]]; then
@@ -23,6 +24,10 @@ bin_stamp="$(stat -c '%s:%Y' "$DMS_BIN")"
 patch_files=()
 if [[ -n "$PATCH_DIR" ]]; then
     while IFS= read -r pf; do
+        if [[ "${pf##*/}" == 10-studio-weather.patch && ! -f "$WEATHER_DIR/Studio.js" ]]; then
+            echo "dms-patch-shell: skipping Studio weather (customWeather not installed)" >&2
+            continue
+        fi
         patch_files+=("$pf")
     done < <(find -L "$PATCH_DIR" -maxdepth 1 -type f -name '*.patch' | sort)
 fi
@@ -104,6 +109,10 @@ for pf in "${patch_files[@]}"; do
     name="$(basename "$pf")"
     if patch -d "$patched_stage" -p1 --batch --forward --no-backup-if-mismatch -r - --dry-run < "$pf" >/dev/null 2>&1; then
         patch -d "$patched_stage" -p1 --batch --forward --no-backup-if-mismatch -r - < "$pf" >/dev/null
+        if [[ "$name" == 10-studio-weather.patch ]]; then
+            # Share the plugin's renderer and images with the built-in Dux widgets.
+            ln -s "$WEATHER_DIR" "$patched_stage/StudioWeather"
+        fi
     else
         echo "dms-patch-shell: WARNING: skipping ${name} (does not apply cleanly to current DMS)" >&2
     fi

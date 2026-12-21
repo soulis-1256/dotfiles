@@ -6,6 +6,8 @@ import qs.Common
 import qs.Modules.AppDrawer
 import qs.Modules.DBar
 import qs.Modules.DBar.Widgets
+import qs.Modules.DDash.Overview as DashOverview
+import qs.Modules.DDash.Weather
 import qs.Modules.WorkspaceOverlays
 import qs.Widgets
 import "TestPlugins/stackedClock"
@@ -22,6 +24,10 @@ ShellRoot {
     Component { DFocusGrab {} }
     Component { StackedClockWidget {} }
     Component { CustomWeatherWidget {} }
+    Component { WeatherHero {} }
+    Component { WeatherForecastCard {} }
+    Component { WeatherForecastChart {} }
+    Component { DashOverview.WeatherOverviewCard {} }
     Component { LocalLlmWidget {} }
     Component { LocalLlmDaemon {} }
     Component { AlternatingNetworkWidget {} }

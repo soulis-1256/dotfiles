@@ -8,6 +8,7 @@ export HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" QT_QPA_PLATFORM=offscreen
 unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME DMS_SHELL_DIR
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config/dms"
 ln -s "$PWD/common/.config/dms/patches" "$HOME/.config/dms/patches"
+ln -s "$PWD/common/.config/dms/plugins" "$HOME/.config/dms/plugins"
 dms version
 # The Dux settings UI checks literal imports independently of Lua execution.
 mkdir -p "$HOME/.config/hypr/dms"

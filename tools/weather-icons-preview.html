@@ -1,0 +1,1277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dux Weather Icon Studio</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0b0f1a;
+      --surface-container: #0a1220;
+      --surface-high: #0f172a;
+      --surface-highest: #162033;
+      --outline: rgba(245, 115, 133, 0.24);
+      --outline-subtle: rgba(230, 237, 247, 0.08);
+      --text: #e6edf7;
+      --text-muted: #94a3b8;
+      --primary: #ff4e66;
+      --primary-soft: rgba(255, 78, 102, 0.14);
+      --hero-bg: #121826;
+      --bar-bg: rgba(11, 15, 26, 0.92);
+      --overview-chip: #162033;
+      --overview-chip-ring: rgba(230, 237, 247, 0.12);
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+    }
+
+    body[data-theme="slate"] {
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-container: #141c2c;
+      --surface-high: #1c2638;
+      --surface-highest: #253248;
+      --outline: rgba(148, 163, 184, 0.24);
+      --outline-subtle: rgba(226, 232, 240, 0.08);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --primary: #38bdf8;
+      --primary-soft: rgba(56, 189, 248, 0.14);
+      --hero-bg: #162033;
+      --bar-bg: rgba(15, 23, 42, 0.92);
+      --overview-chip: #1e293b;
+      --overview-chip-ring: rgba(241, 245, 249, 0.12);
+    }
+
+    body[data-theme="light"] {
+      --bg: #e8eff8;
+      --surface: #f1f5f9;
+      --surface-container: #e6eef8;
+      --surface-high: #ffffff;
+      --surface-highest: #dbe7f5;
+      --outline: rgba(255, 78, 102, 0.30);
+      --outline-subtle: rgba(15, 23, 42, 0.10);
+      --text: #0b0f1a;
+      --text-muted: #475569;
+      --primary: #ff4e66;
+      --primary-soft: rgba(255, 78, 102, 0.12);
+      --hero-bg: #ffffff;
+      --bar-bg: rgba(241, 245, 249, 0.92);
+      --overview-chip: #1e293b;
+      --overview-chip-ring: rgba(15, 23, 42, 0.12);
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.10);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Inter", "Cantarell", "Noto Sans", system-ui, -apple-system, sans-serif;
+      background:
+        radial-gradient(900px 420px at 18% -10%, var(--primary-soft), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sticky Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: var(--bar-bg);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--outline-subtle);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--surface-highest);
+      border: 1px solid var(--outline);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-sub {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, "JetBrains Mono", monospace;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      background: var(--surface-container);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 10px;
+    }
+
+    .ctrl-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 0 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .btn:hover {
+      color: var(--text);
+      background: var(--surface-highest);
+    }
+
+    .btn.active {
+      color: var(--text);
+      background: var(--primary-soft);
+      border-color: var(--outline);
+    }
+
+    .size-readout {
+      font-family: ui-monospace, "JetBrains Mono", monospace;
+      font-size: 0.75rem;
+      color: var(--text);
+      min-width: 38px;
+      text-align: right;
+      padding-right: 4px;
+    }
+
+    input[type="range"] {
+      width: 88px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    main {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Section Headings */
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .section-hint {
+      font-size: 0.8rem;
+      font-weight: 400;
+      color: var(--text-muted);
+    }
+
+    /* Live Dux Shell Context Mockup */
+    .dux-stage {
+      background: var(--surface);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 22px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Mock Dux Top Bar */
+    .dux-bar {
+      height: 50px;
+      border-radius: 12px;
+      background: var(--surface-container);
+      border: 1px solid var(--outline-subtle);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .dux-bar-left,
+    .dux-bar-center,
+    .dux-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .weather-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 34px;
+      padding: 0 4px;
+      font-family: "Google Sans Flex", "Inter", system-ui, sans-serif;
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--text);
+    }
+
+    .ws-dots {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 8px;
+    }
+
+    .ws-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--text-muted);
+      opacity: 0.35;
+    }
+
+    .ws-dot.active {
+      width: 18px;
+      background: var(--primary);
+      opacity: 1;
+    }
+
+    .dux-bar-meta {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, "JetBrains Mono", monospace;
+    }
+
+    /* DDash Mock Grid */
+    .ddash-grid {
+      display: grid;
+      grid-template-columns: minmax(320px, 1.15fr) minmax(360px, 1.35fr);
+      gap: 16px;
+    }
+
+    @media (max-width: 960px) {
+      .ddash-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .ddash-col {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* WeatherHero.qml replica */
+    .hero-card {
+      background: var(--hero-bg);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 20px;
+      padding: 20px 22px;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 20px;
+      min-height: 146px;
+    }
+
+    .hero-temp {
+      font-size: 3.1rem;
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hero-details {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .hero-city {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .hero-condition {
+      font-size: 1.15rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hero-feels {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .hero-suntimes {
+      display: flex;
+      gap: 14px;
+      margin-top: 4px;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hero-emblem {
+      width: 96px;
+      height: 96px;
+      display: grid;
+      place-items: center;
+      background: var(--primary);
+      clip-path: var(--condition-shape);
+    }
+
+    /* Overview Card Row + Compact previews */
+    .overview-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, .85fr);
+      gap: 14px;
+    }
+
+    @media (max-width: 600px) {
+      .overview-pair {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .overview-card {
+      background: var(--surface-high);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 18px;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .overview-row-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .overview-chip {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: var(--overview-chip);
+      border: 1px solid var(--overview-chip-ring);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .overview-title {
+      font-size: 0.9rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .overview-sub {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .overview-temp {
+      font-size: 1.45rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .overview-compact {
+      background: var(--surface-high);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 18px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .overview-compact-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Forecast Chart Card */
+    .forecast-card {
+      background: var(--surface-high);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 20px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      height: 100%;
+    }
+
+    .forecast-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .forecast-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+
+    .forecast-badge {
+      font-size: 0.7rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-container);
+      border: 1px solid var(--outline-subtle);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    .forecast-strip {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .fc-col {
+      border-radius: 12px;
+      padding: 10px 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .fc-col:hover {
+      background: var(--surface-highest);
+    }
+
+    .fc-col.now {
+      background: var(--primary-soft);
+      border-color: var(--outline);
+    }
+
+    .fc-time {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .fc-col.now .fc-time {
+      color: var(--primary);
+    }
+
+    .fc-temp {
+      font-size: 0.84rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .fc-pop {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sparkline-wrap {
+      height: 34px;
+      width: 100%;
+    }
+
+    .sparkline-wrap svg {
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+
+    /* Filter Pills */
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .filter-btn {
+      appearance: none;
+      border: 1px solid var(--outline-subtle);
+      background: var(--surface-container);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .filter-btn:hover {
+      color: var(--text);
+      border-color: var(--outline);
+    }
+
+    .filter-btn.active {
+      color: var(--text);
+      background: var(--primary-soft);
+      border-color: var(--outline);
+    }
+
+    /* 15-Condition Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+      gap: 14px;
+    }
+
+    .icon-card {
+      background: var(--surface);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 18px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .icon-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--outline);
+      background: var(--surface-high);
+    }
+
+    .icon-card.selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px var(--primary);
+    }
+
+    .card-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-name {
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+
+    .code-chip {
+      font-size: 0.68rem;
+      font-family: ui-monospace, "JetBrains Mono", monospace;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface-container);
+      border: 1px solid var(--outline-subtle);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .preview-stage {
+      border-radius: 14px;
+      background: var(--surface-container);
+      border: 1px solid var(--outline-subtle);
+      padding: 10px 8px;
+      min-height: 104px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+    }
+
+    .preview-hero-slot {
+      min-width: 0;
+      flex: 1;
+      display: grid;
+      place-items: center;
+      min-height: 84px;
+    }
+
+    .preview-mini-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+      padding-left: 6px;
+      border-left: 1px solid var(--outline-subtle);
+    }
+
+    .mini-label {
+      font-size: 0.64rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    footer {
+      max-width: 1380px;
+      margin: 0 auto 24px;
+      padding: 0 24px;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Preview controls */
+    button, select {
+      color: inherit;
+      font: inherit;
+      text-align: left;
+    }
+
+    button { cursor: pointer; }
+    [hidden] { display: none !important; }
+    canvas { display: block; flex-shrink: 0; }
+    .section-title { flex-wrap: wrap; gap: 6px 12px; }
+    .fc-col { background: transparent; }
+    #condition {
+      border-radius: 9px;
+      border: 1px solid var(--outline-subtle);
+      background: var(--surface-high);
+      padding: 6px 10px;
+      font-size: .85rem;
+    }
+
+    .overview-card, .overview-compact, .ddash-col, .ddash-grid > * { min-width: 0; }
+
+    @media(max-width: 1260px) {
+      header { position: static; }
+    }
+
+    @media(max-width: 770px) {
+      main, header { padding: 14px; }
+      .dux-bar-center { display: none; }
+      .forecast-card, .hero-card { padding: 12px; }
+      .hero-card { gap: 8px; }
+      .hero-temp { font-size: 2rem; }
+      .hero-condition { white-space: normal; font-size: .95rem; }
+      .hero-suntimes { flex-wrap: wrap; gap: 4px; }
+      .forecast-strip { gap: 0; }
+      .fc-col { padding: 6px 0; }
+      .fc-time { font-size: .64rem; }
+    }
+
+    @media(max-width: 500px) {
+      .dux-stage { padding: 8px; gap: 10px; }
+      .hero-card { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+      .hero-emblem { grid-column: 2; grid-row: 1 / 3; }
+      .forecast-badge { display: none; }
+      .forecast-card { padding: 8px 2px; }
+      .forecast-title { padding-left: 8px; }
+      .ctrl-group { flex-wrap: wrap; }
+      .btn { padding: 5px 6px; }
+    }
+  </style>
+  <script src="../common/.config/dms/plugins/customWeather/Studio.js"></script>
+</head>
+<body data-theme="crimson">
+  <header>
+    <div class="brand">
+      <div class="brand-mark">
+        <canvas id="brandCanvas" width="44" height="44" style="width: 22px; height: 22px;"></canvas>
+      </div>
+      <div>
+        <div class="brand-title">Dux Weather Icon Studio</div>
+        <div class="brand-sub">Studio icons · Dux bar and dashboard</div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="ctrl-group">
+        <span class="ctrl-label">Theme</span>
+        <button class="btn active" data-theme-btn="crimson">Crimson Voltage</button>
+        <button class="btn" data-theme-btn="slate">Slate</button>
+        <button class="btn" data-theme-btn="light">Light</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">Motion</span>
+        <button class="btn active" id="btnPlay">Pause</button>
+        <button class="btn" id="btnSpeed">1x</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">Size</span>
+        <input id="sizeSlider" aria-label="Gallery icon size" type="range" min="24" max="112" step="4" value="72">
+        <span class="size-readout" id="sizeReadout">72px</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="dux-stage">
+      <div class="section-head">
+        <h1 class="section-title">
+          Studio
+          <span class="section-hint" id="stageActiveHint"></span>
+        </h1>
+        <div class="toolbar">
+          <button class="btn active" id="btnStrike" hidden>Replay lightning</button>
+          <select id="condition" aria-label="Preview weather condition"></select>
+        </div>
+      </div>
+
+      <!-- Simulated Dux Top Bar -->
+      <div class="dux-bar">
+        <div class="dux-bar-left">
+          <div class="weather-pill">
+            <canvas id="barIconCanvas"></canvas>
+            <span id="barTempText">18°C</span>
+          </div>
+          <div class="ws-dots" aria-hidden="true">
+            <span class="ws-dot active"></span>
+            <span class="ws-dot"></span>
+            <span class="ws-dot"></span>
+            <span class="ws-dot"></span>
+          </div>
+        </div>
+        <div class="dux-bar-center">
+          <span class="dux-bar-meta">Mon 21 Dec · 18:24</span>
+        </div>
+        <div class="dux-bar-right">
+          <span class="dux-bar-meta">30px bar icon</span>
+        </div>
+      </div>
+
+      <!-- Simulated DDash Weather Tab + Overview -->
+      <div class="ddash-grid">
+        <div class="ddash-col">
+          <!-- WeatherHero.qml -->
+          <div class="hero-card">
+            <div class="hero-temp" id="heroTemp">18°</div>
+            <div class="hero-details">
+              <div class="hero-city">Athens, GR</div>
+              <div class="hero-condition" id="heroCondition">Partly Cloudy</div>
+              <div class="hero-feels" id="heroFeels">Feels Like 17°</div>
+              <div class="hero-suntimes">
+                <span>↑ 07:38</span>
+                <span>↓ 17:11</span>
+              </div>
+            </div>
+            <div class="hero-emblem" id="heroEmblem">
+              <canvas id="heroIconCanvas" width="96" height="96" style="width: 48px; height: 48px;"></canvas>
+            </div>
+          </div>
+
+          <!-- WeatherOverviewCard.qml (Row & Compact faces) -->
+          <div class="overview-pair">
+            <div class="overview-card">
+              <div class="overview-row-left">
+                <div class="overview-chip">
+                  <canvas id="overviewRowCanvas" width="52" height="52" style="width: 26px; height: 26px;"></canvas>
+                </div>
+                <div style="min-width: 0;">
+                  <div class="overview-title" id="overviewTitle">Partly Cloudy</div>
+                  <div class="overview-sub" id="overviewSub">Feels Like 17° · 58% · 12 km/h</div>
+                </div>
+              </div>
+              <div class="overview-temp" id="overviewTemp">18°</div>
+            </div>
+
+            <div class="overview-compact">
+              <div class="overview-compact-top">
+                <canvas id="overviewCompactCanvas" width="56" height="56" style="width: 28px; height: 28px;"></canvas>
+                <span class="overview-temp" id="compactTemp">18°</span>
+              </div>
+              <div class="overview-sub" id="compactCond">Partly Cloudy</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- WeatherForecastChart.qml -->
+        <div class="forecast-card">
+          <div class="forecast-header">
+            <span class="forecast-title">Hourly forecast</span>
+            <span class="forecast-badge">Day → Night transition</span>
+          </div>
+
+          <div class="forecast-strip" id="forecastStrip"></div>
+
+          <div class="sparkline-wrap" aria-hidden="true">
+            <svg viewBox="0 0 360 36" preserveAspectRatio="none">
+              <path
+                d="M 24 14 C 54 11, 66 8, 84 9 C 110 10, 124 18, 144 19 C 170 20, 184 24, 204 25 C 230 26, 244 28, 264 29 C 290 30, 312 31, 336 32"
+                fill="none"
+                stroke="var(--primary)"
+                stroke-width="2.2"
+                stroke-linecap="round"
+              />
+              <circle cx="24" cy="14" r="3.5" fill="var(--primary)" />
+              <circle cx="84" cy="9" r="3" fill="var(--primary)" />
+              <circle cx="144" cy="19" r="3" fill="var(--primary)" />
+              <circle cx="204" cy="25" r="3" fill="var(--primary)" />
+              <circle cx="264" cy="29" r="3" fill="var(--primary)" />
+              <circle cx="336" cy="32" r="3" fill="var(--primary)" />
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- All 15 Conditions Gallery -->
+    <section style="display: flex; flex-direction: column; gap: 14px;">
+      <div class="section-head">
+        <div class="section-title">
+          All conditions
+          <span class="section-hint">Select a card to try it in the widget.</span>
+        </div>
+
+        <div class="filter-pills" id="filterPills">
+          <button class="filter-btn active" data-filter="all">All (15)</button>
+          <button class="filter-btn" data-filter="clear">Clear</button>
+          <button class="filter-btn" data-filter="clouds">Clouds</button>
+          <button class="filter-btn" data-filter="rain">Rain</button>
+          <button class="filter-btn" data-filter="snow">Snow</button>
+          <button class="filter-btn" data-filter="storm">Storm</button>
+          <button class="filter-btn" data-filter="fog">Fog</button>
+        </div>
+      </div>
+
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </section>
+  </main>
+
+  <footer>Artwork shared with the customWeather plugin · Sample data</footer>
+  <script>
+    const CONDITIONS = [
+      {
+        kind: "clear-day",
+        name: "Clear Sky (Day)",
+        category: "clear",
+        codesLabel: "0, 1 · day",
+        temp: "24°",
+        feels: "Feels Like 25°",
+        meta: "Feels Like 25° · 42% · 8 km/h"
+      },
+      {
+        kind: "clear-night",
+        name: "Clear Sky (Night)",
+        category: "clear",
+        codesLabel: "0, 1 · night",
+        temp: "13°",
+        feels: "Feels Like 12°",
+        meta: "Feels Like 12° · 61% · 6 km/h"
+      },
+      {
+        kind: "partly-day",
+        name: "Partly Cloudy (Day)",
+        category: "clouds",
+        codesLabel: "2 · day",
+        temp: "18°",
+        feels: "Feels Like 17°",
+        meta: "Feels Like 17° · 58% · 12 km/h"
+      },
+      {
+        kind: "partly-night",
+        name: "Partly Cloudy (Night)",
+        category: "clouds",
+        codesLabel: "2 · night",
+        temp: "12°",
+        feels: "Feels Like 11°",
+        meta: "Feels Like 11° · 66% · 10 km/h"
+      },
+      {
+        kind: "cloudy",
+        name: "Overcast / Cloudy",
+        category: "clouds",
+        codesLabel: "3 / default",
+        temp: "16°",
+        feels: "Feels Like 15°",
+        meta: "Feels Like 15° · 64% · 14 km/h"
+      },
+      {
+        kind: "fog",
+        name: "Fog & Mist",
+        category: "fog",
+        codesLabel: "45, 48",
+        temp: "11°",
+        feels: "Feels Like 10°",
+        meta: "Feels Like 10° · 92% · 4 km/h"
+      },
+      {
+        kind: "drizzle",
+        name: "Drizzle",
+        category: "rain",
+        codesLabel: "51–57",
+        temp: "14°",
+        feels: "Feels Like 13°",
+        meta: "Feels Like 13° · 81% · 11 km/h"
+      },
+      {
+        kind: "light-rain",
+        name: "Light Rain",
+        category: "rain",
+        codesLabel: "61, 66, 80",
+        temp: "14°",
+        feels: "Feels Like 13°",
+        meta: "Feels Like 13° · 84% · 16 km/h"
+      },
+      {
+        kind: "rain",
+        name: "Moderate Rain",
+        category: "rain",
+        codesLabel: "63, 81",
+        temp: "12°",
+        feels: "Feels Like 10°",
+        meta: "Feels Like 10° · 89% · 22 km/h"
+      },
+      {
+        kind: "heavy-rain",
+        name: "Heavy Rain",
+        category: "rain",
+        codesLabel: "65, 67, 82",
+        temp: "11°",
+        feels: "Feels Like 8°",
+        meta: "Feels Like 8° · 94% · 31 km/h"
+      },
+      {
+        kind: "light-snow",
+        name: "Light Snow",
+        category: "snow",
+        codesLabel: "71, 77, 85",
+        temp: "1°",
+        feels: "Feels Like -3°",
+        meta: "Feels Like -3° · 78% · 14 km/h"
+      },
+      {
+        kind: "snow",
+        name: "Snow",
+        category: "snow",
+        codesLabel: "73",
+        temp: "-1°",
+        feels: "Feels Like -5°",
+        meta: "Feels Like -5° · 83% · 18 km/h"
+      },
+      {
+        kind: "heavy-snow",
+        name: "Heavy Snow",
+        category: "snow",
+        codesLabel: "75, 86",
+        temp: "-3°",
+        feels: "Feels Like -9°",
+        meta: "Feels Like -9° · 88% · 26 km/h"
+      },
+      {
+        kind: "thunder",
+        name: "Thunderstorm",
+        category: "storm",
+        codesLabel: "95",
+        temp: "15°",
+        feels: "Feels Like 14°",
+        meta: "Feels Like 14° · 90% · 34 km/h"
+      },
+      {
+        kind: "thunder-hail",
+        name: "Thunderstorm + Hail",
+        category: "storm",
+        codesLabel: "96, 99",
+        temp: "10°",
+        feels: "Feels Like 7°",
+        meta: "Feels Like 7° · 93% · 41 km/h"
+      }
+    ];
+
+    const FORECAST_SAMPLE = [
+      { label: "Now",  kind: "partly-day",   temp: "18°", pop: "10%", now: true },
+      { label: "19:00", kind: "clear-day",   temp: "19°", pop: "5%" },
+      { label: "20:00", kind: "cloudy",      temp: "16°", pop: "20%" },
+      { label: "21:00", kind: "partly-night", temp: "14°", pop: "15%" },
+      { label: "22:00", kind: "light-rain",  temp: "13°", pop: "55%" },
+      { label: "23:00", kind: "thunder",     temp: "12°", pop: "80%" },
+      { label: "00:00", kind: "clear-night", temp: "11°", pop: "10%" }
+    ];
+
+    // Read the same artwork as Qt Quick, including when opened from file://.
+    const layers = {};
+    const layerLoads = ["cloud", "rain", "storm", "fog"].map(name => {
+      const img = new Image();
+      layers[name] = img;
+      img.src = "../common/.config/dms/plugins/customWeather/layers/" + name + ".png";
+      return img.decode();
+    });
+
+    const byId = id => document.getElementById(id);
+    const condition = byId("condition");
+    const badge = byId("heroEmblem");
+    let activeKind = "thunder";
+    let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let speed = 1;
+    // Shift only the strike clock on replay so falling particles keep moving.
+    const stormStart = {thunder: 0, "thunder-hail": -2050};
+    const strikeVariation = {thunder: 0, "thunder-hail": 0};
+    let elapsed = 0;
+    let lastFrame = 0;
+    let animationId;
+
+    FORECAST_SAMPLE.forEach((slot, i) => {
+      const col = document.createElement("button");
+      col.className = "fc-col" + (slot.now ? " now" : "");
+      col.title = CONDITIONS.find(c => c.kind === slot.kind).name;
+      col.innerHTML = `
+        <span class="fc-time">${slot.label}</span>
+        <canvas id="forecast-${i}"></canvas>
+        <span class="fc-temp">${slot.temp}</span>
+        <span class="fc-pop">${slot.pop}</span>`;
+      col.addEventListener("click", () => selectCondition(slot.kind));
+      byId("forecastStrip").appendChild(col);
+    });
+
+    for (const cond of CONDITIONS) {
+      condition.add(new Option(cond.name, cond.kind));
+      const card = document.createElement("button");
+      card.className = "icon-card";
+      card.dataset.kind = cond.kind;
+      card.dataset.category = cond.category;
+      card.innerHTML = `
+        <span class="card-top">
+          <span class="card-name">${cond.name}</span>
+          <span class="code-chip">${cond.codesLabel}</span>
+        </span>
+        <span class="preview-stage">
+          <span class="preview-hero-slot"><canvas id="widget-${cond.kind}"></canvas></span>
+          <span class="preview-mini-stack">
+            <span class="mini-label">Bar 30px</span>
+            <span class="weather-pill"><canvas id="pill-${cond.kind}"></canvas>${cond.temp}C</span>
+            <span class="mini-label">Chart 24px</span>
+            <canvas id="chart-${cond.kind}"></canvas>
+          </span>
+        </span>`;
+      card.addEventListener("click", () => selectCondition(cond.kind));
+      byId("galleryGrid").appendChild(card);
+    }
+
+    // Approximate the condition-dependent Material silhouettes in WeatherHero.qml.
+    function badgeOutline(cond) {
+      if (cond.category === "fog") return "circle(50%)";
+      const [lobes, depth] = {
+        clear: cond.kind === "clear-day" ? [8, 6] : [9, 3],
+        clouds: [8, 3],
+        rain: [4, 6],
+        snow: [12, 3],
+        storm: [14, 6]
+      }[cond.category];
+      const points = [];
+      for (let i = 0; i < 144; i++) {
+        const angle = TAU * i / 144;
+        const r = 50 - depth * (1 - Math.cos(lobes * angle)) / 2;
+        points.push(`${50 + r * Math.cos(angle)}% ${50 + r * Math.sin(angle)}%`);
+      }
+      return "polygon(" + points.join(",") + ")";
+    }
+
+    function selectCondition(kind) {
+      const cond = CONDITIONS.find(c => c.kind === kind);
+      activeKind = condition.value = kind;
+      byId("btnStrike").hidden = cond.category !== "storm";
+      if (cond.category === "storm") stormStart[kind] = elapsed - (playing ? 0 : 620);
+      badge.style.setProperty("--condition-shape", badgeOutline(cond));
+      byId("stageActiveHint").textContent = `${cond.name} · WMO ${cond.codesLabel}`;
+      byId("barTempText").textContent = cond.temp + "C";
+      document.querySelectorAll("#heroTemp, #overviewTemp, #compactTemp")
+        .forEach(el => el.textContent = cond.temp);
+      byId("heroCondition").textContent = byId("overviewTitle").textContent = byId("compactCond").textContent = cond.name;
+      byId("heroFeels").textContent = cond.feels;
+      byId("overviewSub").textContent = cond.meta;
+      document.querySelectorAll(".icon-card").forEach(card => {
+        card.classList.toggle("selected", card.dataset.kind === kind);
+        card.setAttribute("aria-pressed", card.dataset.kind === kind);
+      });
+      paintAll();
+    }
+
+    byId("btnStrike").onclick = () => {
+      strikeVariation[activeKind]++;
+      stormStart[activeKind] = elapsed - (playing ? 440 : 620);
+      paintAll();
+    };
+
+    condition.onchange = () => selectCondition(condition.value);
+    function controls(selector, onSelect) {
+      const buttons = document.querySelectorAll(selector);
+      for (const button of buttons) {
+        button.onclick = () => {
+          for (const b of buttons) b.classList.toggle("active", b === button);
+          onSelect(button.dataset);
+          paintAll();
+        };
+      }
+    }
+
+    controls("[data-theme-btn]", data => document.body.dataset.theme = data.themeBtn);
+    controls("[data-filter]", data => {
+      document.querySelectorAll(".icon-card").forEach(card => {
+        card.hidden = data.filter !== "all" && data.filter !== card.dataset.category;
+      });
+    });
+
+    function updatePlay() {
+      byId("btnPlay").textContent = playing ? "Pause" : "Play";
+      byId("btnPlay").classList.toggle("active", playing);
+    }
+    byId("btnPlay").onclick = () => {
+      playing = !playing;
+      updatePlay();
+      if (playing) {
+        lastFrame = performance.now();
+        animationId = requestAnimationFrame(tick);
+      } else {
+        cancelAnimationFrame(animationId);
+        paintAll(); // Freeze offscreen samples on the same frame as the visible ones.
+      }
+    };
+    byId("btnSpeed").onclick = e => {
+      speed = speed === 1 ? .5 : 1;
+      e.target.textContent = speed + "x";
+      e.target.classList.toggle("active", speed !== 1);
+    };
+    byId("sizeSlider").oninput = e => {
+      byId("sizeReadout").textContent = e.target.value + "px";
+      paintAll();
+    };
+
+    // Only skip offscreen canvases on animation ticks. Changes to layout,
+    // selections or themes always update the entire page, even while paused.
+    const offscreen = new WeakSet();
+    const visibility = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) offscreen.delete(entry.target);
+        else offscreen.add(entry.target);
+      }
+    }, {rootMargin: "80px"});
+    document.querySelectorAll("canvas").forEach(cv => visibility.observe(cv));
+    let animating = false;
+
+    function draw(id, size, kind = activeKind, light = document.body.dataset.theme === "light") {
+      const cv = byId(id);
+      if (animating && offscreen.has(cv)) return;
+      const target = Math.round(size * Math.max(1, devicePixelRatio));
+      if (cv.width !== target || cv.height !== target || !cv.style.width) {
+        cv.width = cv.height = target;
+        cv.style.width = cv.style.height = size + "px";
+      }
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(target / size, 0, 0, target / size, 0, 0);
+      const stormMs = kind.startsWith("thunder") ? Math.max(0, elapsed - stormStart[kind]) : 0;
+      ctx.imageSmoothingQuality = "high";
+      weatherFrame(ctx, size, kind, elapsed, light, layers, stormMs, strikeVariation[kind]);
+    }
+
+    function paintAll() {
+      draw("brandCanvas", 22, "partly-day");
+      draw("barIconCanvas", 30);
+      draw("heroIconCanvas", 48, activeKind, false);
+      draw("overviewRowCanvas", 26, activeKind, false);
+      draw("overviewCompactCanvas", 28);
+      FORECAST_SAMPLE.forEach((slot, i) => draw("forecast-" + i, 24, slot.kind));
+      const size = Number(byId("sizeSlider").value);
+      for (const {kind} of CONDITIONS) {
+        if (byId("widget-" + kind).closest("button").hidden) continue;
+        draw("widget-" + kind, size, kind);
+        draw("chart-" + kind, 24, kind);
+        draw("pill-" + kind, 30, kind);
+      }
+    }
+
+    function tick(now) {
+      if (!playing) return;
+      elapsed += Math.max(0, Math.min(100, now - lastFrame)) * speed;
+      lastFrame = now;
+      animating = true;
+      paintAll();
+      animating = false;
+      animationId = requestAnimationFrame(tick);
+    }
+
+    // All layers must be decoded before drawing, including in reduced-motion mode.
+    Promise.all(layerLoads).then(() => {
+      updatePlay();
+      selectCondition(activeKind);
+      window.addEventListener("resize", paintAll);
+      lastFrame = performance.now();
+      if (playing) animationId = requestAnimationFrame(tick);
+    }).catch(error => {
+      byId("stageActiveHint").textContent = "Could not load the Studio layers. Keep this page inside the dotfiles tools directory.";
+      console.error(error);
+    });
+  </script>
+</body>
+</html>

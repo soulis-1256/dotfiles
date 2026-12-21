@@ -13,6 +13,9 @@ PluginComponent {
     property bool _pendingOpen: false
     property var _pendingPos: null
 
+    readonly property real weatherIconSize: Math.min(widgetThickness,
+        Theme.barIconSize(barThickness, 5, barConfig?.maximizeWidgetIcons, barConfig?.iconScale))
+
     Component.onCompleted: {
         WeatherService.addRef();
         if (PopoutService.dankDashPopoutLoader && !PopoutService.dankDashPopoutLoader.active) {
@@ -119,9 +122,10 @@ PluginComponent {
                 spacing: Theme.spacingXS
 
                 WeatherIcon {
-                    code: WeatherService.weather.wCode
-                    isDay: WeatherService.weather.isDay
-                    size: Theme.barIconSize(root.barThickness, -2, root.barConfig?.maximizeWidgetIcons, root.barConfig?.iconScale)
+                    code: WeatherService.weather.wCode ?? 3
+                    isDay: WeatherService.weather.isDay ?? true
+                    light: Theme.isLightMode
+                    size: root.weatherIconSize
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
@@ -152,9 +156,10 @@ PluginComponent {
                 spacing: 1
 
                 WeatherIcon {
-                    code: WeatherService.weather.wCode
-                    isDay: WeatherService.weather.isDay
-                    size: Theme.barIconSize(root.barThickness, -2, root.barConfig?.maximizeWidgetIcons, root.barConfig?.iconScale)
+                    code: WeatherService.weather.wCode ?? 3
+                    isDay: WeatherService.weather.isDay ?? true
+                    light: Theme.isLightMode
+                    size: root.weatherIconSize
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
