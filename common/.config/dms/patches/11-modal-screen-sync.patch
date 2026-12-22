@@ -1,0 +1,127 @@
+--- a/Modals/Common/DModalHost.qml
++++ b/Modals/Common/DModalHost.qml
+@@ -28,9 +28,10 @@
+     property real modalWidth: modalHandle.modalWidth
+     property real modalHeight: modalHandle.modalHeight
+     property var targetScreen: modalHandle.targetScreen
+-    readonly property var effectiveScreen: contentWindow.screen ?? targetScreen
+-    readonly property real screenWidth: effectiveScreen?.width ?? 1920
+-    readonly property real screenHeight: effectiveScreen?.height ?? 1080
++    property var _assignedScreen: null
++    readonly property var effectiveScreen: targetScreen ?? _assignedScreen ?? contentWindow.screen
++    readonly property real screenWidth: frameGate.ready && contentWindow.width > 0 ? contentWindow.width : (effectiveScreen?.width ?? 1920)
++    readonly property real screenHeight: frameGate.ready && contentWindow.height > 0 ? contentWindow.height : (effectiveScreen?.height ?? 1080)
+     readonly property real dpr: effectiveScreen ? CompositorService.getScreenScale(effectiveScreen) : 1
+     property bool showBackground: modalHandle.showBackground
+     property bool showSurface: modalHandle.showSurface
+@@ -258,8 +259,10 @@
+         frozenMotionOffsetX = modalContainer.offsetX;
+         frozenMotionOffsetY = modalContainer.offsetY;
+ 
+-        if (focusedScreen)
++        if (focusedScreen) {
++            _assignedScreen = focusedScreen;
+             contentWindow.screen = focusedScreen;
++        }
+ 
+         ModalManager.openModal(modalHandle);
+         if (Theme.isDirectionalEffect)
+@@ -275,6 +278,7 @@
+         const focusedScreen = root.targetScreen ?? CompositorService.getFocusedScreen();
+         const screenChanged = focusedScreen && contentWindow.screen !== focusedScreen;
+         if (focusedScreen) {
++            _assignedScreen = focusedScreen;
+             if (screenChanged)
+                 contentWindow.visible = false;
+             contentWindow.screen = focusedScreen;
+@@ -356,24 +360,19 @@
+     readonly property var quickshellScreens: Quickshell.screens
+ 
+     onQuickshellScreensChanged: {
+-        if (!contentWindow.screen)
+-            return;
+-        const currentScreenName = contentWindow.screen.name;
+-        let screenStillExists = false;
+-        for (let i = 0; i < Quickshell.screens.length; i++) {
+-            if (Quickshell.screens[i].name === currentScreenName) {
+-                screenStillExists = true;
+-                break;
+-            }
+-        }
+-        if (screenStillExists) {
+-            if (shouldBeVisible)
++        const assignedLost = _assignedScreen && !Quickshell.screens.some(s => s === _assignedScreen || s.name === _assignedScreen.name);
++        if (assignedLost)
++            _assignedScreen = null;
++        const windowScreenLost = contentWindow.screen && !Quickshell.screens.some(s => s === contentWindow.screen || s.name === contentWindow.screen.name);
++        if (!assignedLost && !windowScreenLost) {
++            if ((_assignedScreen || contentWindow.screen) && shouldBeVisible)
+                 _queueFullSync();
+             return;
+         }
+         _releaseModalChrome();
+         const newScreen = CompositorService.getFocusedScreen();
+         if (newScreen) {
++            _assignedScreen = newScreen;
+             contentWindow.screen = newScreen;
+         }
+     }
+--- a/Modals/DLauncherV2/DLauncherV2ModalHost.qml
++++ b/Modals/DLauncherV2/DLauncherV2ModalHost.qml
+@@ -87,9 +87,10 @@
+     }
+ 
+     readonly property bool useHyprlandFocusGrab: CompositorService.useHyprlandFocusGrab
+-    readonly property var effectiveScreen: contentWindow.screen
+-    readonly property real screenWidth: effectiveScreen?.width ?? Theme.mediumBreakpoint * 2
+-    readonly property real screenHeight: effectiveScreen?.height ?? Theme.mediumBreakpoint
++    property var _assignedScreen: null
++    readonly property var effectiveScreen: _assignedScreen ?? contentWindow.screen
++    readonly property real screenWidth: frameGate.ready && contentWindow.width > 0 ? contentWindow.width : (effectiveScreen?.width ?? Theme.mediumBreakpoint * 2)
++    readonly property real screenHeight: frameGate.ready && contentWindow.height > 0 ? contentWindow.height : (effectiveScreen?.height ?? Theme.mediumBreakpoint)
+     readonly property real dpr: effectiveScreen ? CompositorService.getScreenScale(effectiveScreen) : 1
+     readonly property bool useBackgroundDarken: !connected && !FrameTransitionState.effectiveFrameEnabled && SettingsData.modalDarkenBackground
+     readonly property bool usesOverlayLayer: useBackgroundDarken || SettingsData.launcherUseOverlayLayer || triggerUsesOverlayLayer
+@@ -498,6 +499,7 @@
+         _frozenMotionY = contentContainer ? contentContainer.collapsedMotionY : (Theme.isDirectionalEffect ? Math.max(root.screenHeight - root._ccY + root.shadowPad, Theme.effectAnimOffset * 1.1) : -Theme.effectAnimOffset);
+ 
+         if (focusedScreen) {
++            _assignedScreen = focusedScreen;
+             contentWindow.screen = focusedScreen;
+         }
+ 
+@@ -530,6 +532,8 @@
+ 
+     function _openFloating(query, mode) {
+         const focusedScreen = CompositorService.getFocusedScreen();
++        if (focusedScreen)
++            _assignedScreen = focusedScreen;
+         if (focusedScreen && contentWindow.screen !== focusedScreen) {
+             spotlightOpen = false;
+             isClosing = false;
+@@ -713,11 +717,16 @@
+     readonly property var quickshellScreens: Quickshell.screens
+ 
+     onQuickshellScreensChanged: {
++        const assignedLost = _assignedScreen && !Quickshell.screens.some(screen => screen === _assignedScreen || screen.name === _assignedScreen.name);
++        if (assignedLost)
++            _assignedScreen = null;
++
+         if (Quickshell.screens.length === 0)
+             return;
+ 
+         const screenName = contentWindow.screen?.name;
+-        if (screenName && Quickshell.screens.some(screen => screen.name === screenName)) {
++        const windowScreenValid = screenName && Quickshell.screens.some(screen => screen.name === screenName);
++        if (!assignedLost && windowScreenValid) {
+             if (spotlightOpen)
+                 _queueFullSync();
+             return;
+@@ -731,6 +740,7 @@
+             return;
+ 
+         _releaseModalChrome();
++        _assignedScreen = newScreen;
+         contentWindow.screen = newScreen;
+     }
+ 
