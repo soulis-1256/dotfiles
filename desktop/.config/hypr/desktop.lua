@@ -10,7 +10,7 @@ hl.workspace_rule({ workspace = "10", monitor = "DP-2", default = true, persiste
 
 -- 1. Autostart Zen Browser on Workspace 1
 hl.on("hyprland.start", function()
-	hl.exec_cmd("[workspace 1] zen-browser")
+	hl.exec_cmd("[workspace 1 silent] zen-browser")
 	hl.dispatch(hl.dsp.focus({ workspace = "1" }))
 end)
 

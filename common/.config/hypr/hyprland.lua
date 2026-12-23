@@ -29,8 +29,9 @@ hl.env("BROWSER", "zen-browser")
 
 -- DMS_STARTUP_BEGIN
 hl.on("hyprland.start", function()
-	-- Export the Wayland environment before systemd starts Dux.
-	hl.exec_cmd("dbus-update-activation-environment --systemd --all && systemctl --user start hyprland-session.target")
+	-- Export the Wayland environment before systemd starts Dux, without leaking
+	-- Hyprland's one-shot launch tokens into systemd/D-Bus-activated apps.
+	hl.exec_cmd("env -u HL_INITIAL_WORKSPACE_TOKEN -u HL_EXEC_RULE_TOKEN dbus-update-activation-environment --systemd --all && systemctl --user start hyprland-session.target")
 end)
 -- DMS_STARTUP_END
 
