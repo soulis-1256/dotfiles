@@ -1,0 +1,13 @@
+--- a/Modules/DBar/Widgets/WorkspaceSwitcher.qml
++++ b/Modules/DBar/Widgets/WorkspaceSwitcher.qml
+@@ -1175,8 +1175,8 @@
+                 width: root.isVertical ? root.widgetThickness : (shrunk ? root.collapsedSize : visualWidth)
+                 height: root.isVertical ? (shrunk ? root.collapsedSize : visualHeight) : root.widgetThickness
+ 
+-                readonly property real outlineWidth: dragHandler.dragging || isUrgent || isDropTarget ? Theme.outlineWidthFocused : 0
+-                readonly property color outlineColor: dragHandler.dragging ? Theme.primary : (isUrgent ? urgentColor : (isDropTarget ? Theme.primary : Theme.withAlpha(Theme.primary, 0)))
++                readonly property real outlineWidth: dragHandler.dragging || (isUrgent && !isActive) || isDropTarget ? Theme.outlineWidthFocused : 0
++                readonly property color outlineColor: dragHandler.dragging ? Theme.primary : ((isUrgent && !isActive) ? urgentColor : (isDropTarget ? Theme.primary : Theme.withAlpha(Theme.primary, 0)))
+ 
+                 Behavior on width {
+                     enabled: !Theme.reduceMotion && !delegateRoot.snapping
