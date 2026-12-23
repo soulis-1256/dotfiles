@@ -136,6 +136,7 @@ When prompted, choose the 32-bit Vulkan driver for your GPU.
 ## Reference
 
 - [Maintenance and themes](docs/maintenance.md)
+- [Back up and restore the oo7 keyring](docs/keyring.md)
 - [Sync OpenRGB with Dux and Matugen](docs/openrgb.md)
 - [Hide generated color changes from Git with `skip-worktree`](docs/maintenance.md#frequently-changing-themes)
 - [Troubleshooting](docs/troubleshooting.md)
