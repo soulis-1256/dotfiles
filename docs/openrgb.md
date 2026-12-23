@@ -23,13 +23,7 @@ cd ~/dotfiles
 ./tools/openrgb-theme/enable.sh
 ```
 
-The script links both commands into `~/.local/bin` and creates the Matugen links inside the repo. The installer uses Stow with `--no-folding`, so files added afterward need links in your home directory too. Skip any link that already points to the correct file.
-
-```sh
-mkdir -p ~/.config/matugen/dms/configs ~/.config/matugen/templates
-ln -s ~/dotfiles/tools/openrgb-theme/openrgb.toml ~/.config/matugen/dms/configs/openrgb.toml
-ln -s ~/dotfiles/tools/openrgb-theme/openrgb.hex ~/.config/matugen/templates/openrgb.hex
-```
+The script links both commands into `~/.local/bin` and the Matugen hook files directly into `~/.config/matugen`.
 
 ## Run the first sync
 
@@ -70,10 +64,8 @@ For the red theme in dark mode, expect `status: on (cached scheme: #f44336)` and
 
 ## Remove the hook
 
-Remove the two extra links you created in your home directory, then run the cleanup script for the repo and command links.
+Run the cleanup script to unlink the commands and Matugen files from your home directory.
 
 ```sh
-test -L ~/.config/matugen/dms/configs/openrgb.toml && unlink ~/.config/matugen/dms/configs/openrgb.toml
-test -L ~/.config/matugen/templates/openrgb.hex && unlink ~/.config/matugen/templates/openrgb.hex
 ~/dotfiles/tools/openrgb-theme/disable.sh
 ```

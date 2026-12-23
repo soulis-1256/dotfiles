@@ -22,10 +22,10 @@ From the repo root, on this desktop, after the desktop profile is installed:
 tools/openrgb-theme/enable.sh
 ```
 
-That links four paths and leaves them untracked:
+That links four paths directly into your home directory:
 
-- `desktop/.config/matugen/dms/configs/openrgb.toml`
-- `desktop/.config/matugen/templates/openrgb.hex`
+- `~/.config/matugen/dms/configs/openrgb.toml`
+- `~/.config/matugen/templates/openrgb.hex`
 - `~/.local/bin/openrgb-theme`
 - `~/.local/bin/openrgb-toggle`
 

@@ -3,7 +3,6 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-repo=$(CDPATH= cd -- "$root/../.." && pwd)
 
 link() {
   dest=$1
@@ -16,13 +15,8 @@ link() {
   ln -sfn "$src" "$dest"
 }
 
-if [ ! -d "$repo/desktop/.config/matugen" ]; then
-  printf 'openrgb-theme: desktop matugen config is missing\n' >&2
-  exit 1
-fi
-
-link "$repo/desktop/.config/matugen/templates/openrgb.hex" "$root/openrgb.hex"
-link "$repo/desktop/.config/matugen/dms/configs/openrgb.toml" "$root/openrgb.toml"
+link "${HOME}/.config/matugen/templates/openrgb.hex" "$root/openrgb.hex"
+link "${HOME}/.config/matugen/dms/configs/openrgb.toml" "$root/openrgb.toml"
 link "${HOME}/.local/bin/openrgb-theme" "$root/openrgb-theme"
 link "${HOME}/.local/bin/openrgb-toggle" "$root/openrgb-toggle"
 chmod +x "$root/openrgb-theme" "$root/openrgb-toggle"
