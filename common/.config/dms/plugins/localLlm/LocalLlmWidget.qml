@@ -27,6 +27,30 @@ PluginComponent {
     readonly property bool isRunningOrLoading: daemon?.isRunningOrLoading ?? false
 
     readonly property real barIconPx: Theme.barIconSize(root.barThickness, -4, root.barConfig?.maximizeWidgetIcons, root.barConfig?.iconScale)
+    readonly property real barTextPx: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
+    readonly property real liveTps: daemon?.effectiveDecodeTps ?? 0
+
+    readonly property string barMetricText: {
+        if (serverState === "generating" && liveTps > 0)
+            return (liveTps >= 10 ? Math.round(liveTps) : liveTps.toFixed(1)) + " t/s";
+        if (serverState === "prefilling") {
+            const prog = telemetry?.prefill_progress;
+            if (prog !== null && prog !== undefined && prog > 0)
+                return "PP " + Math.min(100, Math.round(prog * 100)) + "%";
+        }
+        return "";
+    }
+
+    readonly property string barMetricTextShort: {
+        if (serverState === "generating" && liveTps > 0)
+            return liveTps >= 10 ? String(Math.round(liveTps)) : liveTps.toFixed(1);
+        if (serverState === "prefilling") {
+            const prog = telemetry?.prefill_progress;
+            if (prog !== null && prog !== undefined && prog > 0)
+                return Math.min(100, Math.round(prog * 100)) + "%";
+        }
+        return "";
+    }
 
     // ─── Control Center Split Tile ───
     ccWidgetIcon: {
@@ -42,7 +66,7 @@ PluginComponent {
         case "failed":
             return "error_outline";
         default:
-            return "auto_awesome";
+            return "network_intelligence";
         }
     }
 
@@ -53,8 +77,7 @@ PluginComponent {
         const elapsedStr = elapsed > 0 ? (" · " + elapsed + "s") : "";
         switch (serverState) {
         case "generating": {
-            const tps = telemetry?.live_decode_tps;
-            return tps ? ("Generating · " + tps.toFixed(1) + " t/s") : "Generating…";
+            return liveTps > 0 ? ("Generating · " + liveTps.toFixed(1) + " t/s") : "Generating…";
         }
         case "prefilling": {
             const prog = telemetry?.prefill_progress;
@@ -110,39 +133,126 @@ PluginComponent {
             root.daemon?.toggle();
     }
 
-    // ─── Icon-Only Dux Bar Pill (no text label, native ControlCenterButton icon feel) ───
+    // ─── Dux Bar Pill (icon-only idle, smooth reveal of live TPS / prefill when active) ───
     horizontalBarPill: Component {
         Item {
-            implicitWidth: Math.max(root.barIconPx + Theme.spacingXS, root.barIconPx)
-            implicitHeight: root.widgetThickness
+            id: hPill
 
-            DSpinner {
-                anchors.centerIn: parent
-                size: Math.max(14, root.barIconPx - 2)
-                strokeWidth: 2
-                color: root.serverState === "stopping" ? Theme.warning : Theme.primary
-                visible: root.isTransitioning
-                running: visible && root.surfaceLive
+            readonly property real iconSlotWidth: Math.max(root.barIconPx + Theme.spacingXS, root.barIconPx)
+            readonly property bool showMetric: !root.isTransitioning && root.isWorking && (root.barMetricText !== "" || _wasExpanded)
+            property bool _wasExpanded: false
+            property string _displayMetric: ""
+            property bool _ready: false
+
+            function _syncMetric() {
+                if (!root.isWorking || root.isTransitioning) {
+                    _wasExpanded = false;
+                    return;
+                }
+                if (root.barMetricText !== "") {
+                    _displayMetric = root.barMetricText;
+                    _wasExpanded = true;
+                }
             }
 
-            DIcon {
-                id: hIcon
-                anchors.centerIn: parent
-                visible: !root.isTransitioning
-                name: root.serverState === "failed" ? "error_outline" : "auto_awesome"
-                size: root.barIconPx
-                filled: root.isLive
-                color: {
-                    if (root.serverState === "failed")
-                        return Theme.error;
-                    if (root.isLive)
-                        return Theme.primary;
-                    return Theme.widgetInactiveIconColor;
+            Component.onCompleted: {
+                _syncMetric();
+                _ready = true;
+            }
+
+            Connections {
+                target: root
+                function onBarMetricTextChanged() {
+                    hPill._syncMetric();
+                }
+                function onIsWorkingChanged() {
+                    hPill._syncMetric();
+                }
+                function onIsTransitioningChanged() {
+                    hPill._syncMetric();
+                }
+            }
+
+            StyledTextMetrics {
+                id: metricBaseline
+                font.pixelSize: root.barTextPx
+                text: "99 t/s"
+            }
+
+            readonly property real textSlotWidth: Math.ceil(Math.max(metricBaseline.width, hMetricText.implicitWidth))
+            readonly property real targetMetricWidth: showMetric ? (Theme.spacingXXS + textSlotWidth + Theme.spacingXXS) : 0
+
+            property real animatedMetricWidth: targetMetricWidth
+            Behavior on animatedMetricWidth {
+                enabled: hPill._ready && !Theme.reduceMotion && root.surfaceLive
+                NumberAnimation {
+                    duration: Theme.expressiveDurations.expressiveSlowEffects
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Theme.expressiveCurves.expressiveSlowEffects
+                }
+            }
+
+            implicitWidth: Math.round(iconSlotWidth + animatedMetricWidth)
+            implicitHeight: root.widgetThickness
+
+            Item {
+                id: hIconSlot
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: hPill.iconSlotWidth
+                height: parent.height
+
+                DSpinner {
+                    anchors.centerIn: parent
+                    size: Math.max(14, root.barIconPx - 2)
+                    strokeWidth: 2
+                    color: root.serverState === "stopping" ? Theme.warning : Theme.primary
+                    visible: root.isTransitioning
+                    running: visible && root.surfaceLive
                 }
 
-                DBlink {
-                    target: hIcon
-                    running: root.isWorking && !root.isTransitioning && root.surfaceLive
+                DIcon {
+                    id: hIcon
+                    anchors.centerIn: parent
+                    visible: !root.isTransitioning
+                    name: root.serverState === "failed" ? "error_outline" : "network_intelligence"
+                    size: root.barIconPx
+                    filled: root.isLive
+                    color: {
+                        if (root.serverState === "failed")
+                            return Theme.error;
+                        if (root.isLive)
+                            return Theme.primary;
+                        return Theme.widgetInactiveIconColor;
+                    }
+
+                    DBlink {
+                        target: hIcon
+                        running: root.isWorking && !root.isTransitioning && root.surfaceLive
+                    }
+                }
+            }
+
+            Item {
+                id: hMetricClip
+                anchors.left: hIconSlot.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.round(hPill.animatedMetricWidth))
+                height: parent.height
+                clip: true
+                visible: width > 0
+
+                StyledText {
+                    id: hMetricText
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spacingXXS
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: hPill._displayMetric
+                    font.pixelSize: root.barTextPx
+                    color: Theme.widgetTextColor
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideNone
+                    opacity: hPill.showMetric ? 1.0 : 0.0
                 }
             }
         }
@@ -150,36 +260,116 @@ PluginComponent {
 
     verticalBarPill: Component {
         Item {
-            implicitWidth: root.widgetThickness
-            implicitHeight: Math.max(root.barIconPx + Theme.spacingXS, root.barIconPx)
+            id: vPill
 
-            DSpinner {
-                anchors.centerIn: parent
-                size: Math.max(14, root.barIconPx - 2)
-                strokeWidth: 2
-                color: root.serverState === "stopping" ? Theme.warning : Theme.primary
-                visible: root.isTransitioning
-                running: visible && root.surfaceLive
+            readonly property real iconSlotHeight: Math.max(root.barIconPx + Theme.spacingXS, root.barIconPx)
+            readonly property bool showMetric: !root.isTransitioning && root.isWorking && (root.barMetricTextShort !== "" || _wasExpanded)
+            property bool _wasExpanded: false
+            property string _displayMetric: ""
+            property bool _ready: false
+
+            function _syncMetric() {
+                if (!root.isWorking || root.isTransitioning) {
+                    _wasExpanded = false;
+                    return;
+                }
+                if (root.barMetricTextShort !== "") {
+                    _displayMetric = root.barMetricTextShort;
+                    _wasExpanded = true;
+                }
             }
 
-            DIcon {
-                id: vIcon
-                anchors.centerIn: parent
-                visible: !root.isTransitioning
-                name: root.serverState === "failed" ? "error_outline" : "auto_awesome"
-                size: root.barIconPx
-                filled: root.isLive
-                color: {
-                    if (root.serverState === "failed")
-                        return Theme.error;
-                    if (root.isLive)
-                        return Theme.primary;
-                    return Theme.widgetInactiveIconColor;
+            Component.onCompleted: {
+                _syncMetric();
+                _ready = true;
+            }
+
+            Connections {
+                target: root
+                function onBarMetricTextShortChanged() {
+                    vPill._syncMetric();
+                }
+                function onIsWorkingChanged() {
+                    vPill._syncMetric();
+                }
+                function onIsTransitioningChanged() {
+                    vPill._syncMetric();
+                }
+            }
+
+            readonly property real targetMetricHeight: showMetric ? Math.ceil(vMetricText.implicitHeight + Theme.spacingXXS) : 0
+
+            property real animatedMetricHeight: targetMetricHeight
+            Behavior on animatedMetricHeight {
+                enabled: vPill._ready && !Theme.reduceMotion && root.surfaceLive
+                NumberAnimation {
+                    duration: Theme.expressiveDurations.expressiveSlowEffects
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Theme.expressiveCurves.expressiveSlowEffects
+                }
+            }
+
+            implicitWidth: root.widgetThickness
+            implicitHeight: Math.round(iconSlotHeight + animatedMetricHeight)
+
+            Item {
+                id: vIconSlot
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                height: vPill.iconSlotHeight
+
+                DSpinner {
+                    anchors.centerIn: parent
+                    size: Math.max(14, root.barIconPx - 2)
+                    strokeWidth: 2
+                    color: root.serverState === "stopping" ? Theme.warning : Theme.primary
+                    visible: root.isTransitioning
+                    running: visible && root.surfaceLive
                 }
 
-                DBlink {
-                    target: vIcon
-                    running: root.isWorking && !root.isTransitioning && root.surfaceLive
+                DIcon {
+                    id: vIcon
+                    anchors.centerIn: parent
+                    visible: !root.isTransitioning
+                    name: root.serverState === "failed" ? "error_outline" : "network_intelligence"
+                    size: root.barIconPx
+                    filled: root.isLive
+                    color: {
+                        if (root.serverState === "failed")
+                            return Theme.error;
+                        if (root.isLive)
+                            return Theme.primary;
+                        return Theme.widgetInactiveIconColor;
+                    }
+
+                    DBlink {
+                        target: vIcon
+                        running: root.isWorking && !root.isTransitioning && root.surfaceLive
+                    }
+                }
+            }
+
+            Item {
+                id: vMetricClip
+                anchors.top: vIconSlot.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                height: Math.max(0, Math.round(vPill.animatedMetricHeight))
+                clip: true
+                visible: height > 0
+
+                StyledText {
+                    id: vMetricText
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Theme.spacingXXS
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: vPill._displayMetric
+                    font.pixelSize: Math.max(9, root.barTextPx - 2)
+                    color: Theme.widgetTextColor
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideNone
+                    opacity: vPill.showMetric ? 1.0 : 0.0
                 }
             }
         }
@@ -282,7 +472,7 @@ PluginComponent {
         CcTileActions {
             actions: root.models.map(m => ({
                 text: m.quant ? (m.name + " · " + m.quant) : m.name,
-                icon: m.id === (root.daemon?.runningModelId ?? "") && root.isRunningOrLoading ? "check_circle" : "auto_awesome",
+                icon: m.id === (root.daemon?.runningModelId ?? "") && root.isRunningOrLoading ? "check_circle" : "network_intelligence",
                 active: m.id === (root.daemon?.runningModelId ?? "") && root.isRunningOrLoading,
                 enabled: m.available,
                 trigger: () => {

@@ -67,6 +67,11 @@ PluginComponent {
     property double _transitionStartMs: 0
     property double _suppressPollUntilMs: 0
     property var _queuedAction: null
+    property int _prevGenTokens: -1
+    property double _prevGenMs: 0
+    property real fallbackDecodeTps: 0
+
+    readonly property real effectiveDecodeTps: (telemetry?.live_decode_tps > 0) ? telemetry.live_decode_tps : fallbackDecodeTps
 
     readonly property var selectedModelObj: {
         for (let i = 0; i < models.length; i++) {
@@ -358,17 +363,60 @@ PluginComponent {
         recentLogs = data.recent_logs || [];
         models = data.models || [];
 
+        const liveTps = telemetry?.live_decode_tps ?? 0;
+        const genTok = telemetry?.live_gen_tokens ?? 0;
+        if (nextState === "generating") {
+            const nowMs = Date.now();
+            if (liveTps > 0) {
+                fallbackDecodeTps = liveTps;
+                _prevGenTokens = genTok;
+                _prevGenMs = nowMs;
+            } else if (genTok > 0) {
+                if (_prevGenTokens < 0 || genTok < _prevGenTokens) {
+                    _prevGenTokens = genTok;
+                    _prevGenMs = nowMs;
+                    fallbackDecodeTps = 0;
+                    fastTpsTimer.restart();
+                } else if (genTok > _prevGenTokens && _prevGenMs > 0) {
+                    const dt = (nowMs - _prevGenMs) / 1000.0;
+                    if (dt >= 0.18) {
+                        const inst = (genTok - _prevGenTokens) / dt;
+                        fallbackDecodeTps = fallbackDecodeTps > 0 ? (fallbackDecodeTps * 0.4 + inst * 0.6) : inst;
+                        _prevGenTokens = genTok;
+                        _prevGenMs = nowMs;
+                    }
+                }
+            }
+        } else {
+            fastTpsTimer.stop();
+            _prevGenTokens = -1;
+            _prevGenMs = 0;
+            fallbackDecodeTps = 0;
+        }
+
         _maybeEmitToast(prevState, nextState, data);
         _hydrated = true;
     }
 
     Timer {
+        id: fastTpsTimer
+        interval: 280
+        repeat: false
+        onTriggered: {
+            if (root.serverState === "generating")
+                root.refreshNow();
+        }
+    }
+
+    Timer {
         id: pollTimer
         interval: {
-            if (root.isTransitioning || root.isWorking || root.activeConsoleCount > 0 || root.ccVisible)
+            if (root.isTransitioning || root.isWorking)
+                return 450;
+            if (root.activeConsoleCount > 0 || root.ccVisible)
                 return 550;
             if (root.serverState === "ready")
-                return 2500;
+                return 1000;
             return 5000;
         }
         repeat: true

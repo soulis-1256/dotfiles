@@ -275,6 +275,10 @@
           "overflowMode": "section",
           "mediaSmoothLyrics": false,
           "audioScrollMode": "volume"
+        },
+        {
+          "id": "localLlm",
+          "enabled": true
         }
       ],
       "centerWidgets": [
@@ -321,10 +325,6 @@
             "us": "ENG",
             "gr": "ΕΛ"
           }
-        },
-        {
-          "id": "localLlm",
-          "enabled": true
         },
         {
           "id": "controlCenterButton",
@@ -429,10 +429,23 @@
           "workspaceIndicatorRoundness": 50,
           "groupWorkspaceApps": false,
           "workspaceAppIconSizeOffset": 6
+        },
+        {
+          "id": "localLlm",
+          "enabled": true
         }
       ],
       "centerWidgets": [],
       "rightWidgets": [
+        {
+          "id": "customWeather",
+          "enabled": true
+        },
+        {
+          "id": "spacer",
+          "enabled": true,
+          "size": 50
+        },
         {
           "id": "systemTray",
           "enabled": true,
@@ -441,10 +454,6 @@
           "trayPopupSingleLine": true,
           "trayMaxVisibleItems": 0,
           "overflowMode": "section"
-        },
-        {
-          "id": "customWeather",
-          "enabled": true
         },
         {
           "id": "alternatingNetwork",
@@ -485,10 +494,6 @@
             "us": "ENG",
             "gr": "ΕΛ"
           }
-        },
-        {
-          "id": "localLlm",
-          "enabled": true
         },
         {
           "id": "controlCenterButton",
@@ -566,7 +571,10 @@
       "hoverPopouts": false,
       "clickThrough": false,
       "iconScale": 1,
-      "barLengthPadding": 0
+      "barLengthPadding": 0,
+      "rightOverflowMode": "auto",
+      "centerOverflowMode": "auto",
+      "centerOverflowPosition": 1
     },
     {
       "id": "dot1792611818014",

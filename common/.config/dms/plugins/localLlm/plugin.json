@@ -4,7 +4,7 @@
     "description": "Manage and monitor local LLM inference servers with native Control Center UI",
     "version": "2.0.0",
     "author": "soulis",
-    "icon": "auto_awesome",
+    "icon": "network_intelligence",
     "type": "composite",
     "capabilities": [
         "daemon",

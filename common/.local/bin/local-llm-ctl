@@ -1892,6 +1892,8 @@ def compute_status() -> dict[str, Any]:
         "is_processing": False,
         "cached_tokens": 0,
         "n_decoded": 0,
+        "n_prompt_tokens": 0,
+        "n_prompt_tokens_processed": 0,
         "speculative": False,
     }
     if http_code == 200:
@@ -1900,14 +1902,20 @@ def compute_status() -> dict[str, Any]:
             s0 = s_data[0]
             slot_info["n_ctx"] = s0.get("n_ctx")
             slot_info["is_processing"] = bool(s0.get("is_processing", False))
+            slot_info["n_prompt_tokens"] = int(s0.get("n_prompt_tokens") or 0)
+            slot_info["n_prompt_tokens_processed"] = int(s0.get("n_prompt_tokens_processed") or 0)
             slot_info["cached_tokens"] = max(
                 int(s0.get("n_prompt_tokens_cache") or 0),
-                int(s0.get("n_prompt_tokens") or 0),
+                slot_info["n_prompt_tokens"],
             )
             slot_info["speculative"] = bool(s0.get("speculative", False))
+            n_dec = int(s0.get("n_decoded") or 0)
             next_tok = s0.get("next_token")
             if isinstance(next_tok, list) and next_tok and isinstance(next_tok[0], dict):
-                slot_info["n_decoded"] = int(next_tok[0].get("n_decoded") or 0)
+                n_dec = max(n_dec, int(next_tok[0].get("n_decoded") or 0))
+            elif isinstance(next_tok, dict):
+                n_dec = max(n_dec, int(next_tok.get("n_decoded") or 0))
+            slot_info["n_decoded"] = n_dec
 
     state_str = "off"
     stage = ""
@@ -1949,14 +1957,30 @@ def compute_status() -> dict[str, Any]:
 
     active_model_obj = models_by_id.get(running_model_id) if managed else None
     if not active_model_obj and external and external_alias:
-        active_model_obj = next((m for m in models if m["alias"] == external_alias), None)
+        ext_low = external_alias.lower()
+        ext_stem = Path(external_alias).stem.lower()
+        active_model_obj = next(
+            (
+                m
+                for m in models
+                if m["alias"].lower() == ext_low
+                or m["id"].lower() == ext_low
+                or Path(m["model_path"]).name.lower() == ext_low
+                or Path(m["model_path"]).stem.lower() == ext_stem
+            ),
+            None,
+        )
 
     config_dirty = False
     if managed and state_str in ("ready", "loading", "prefilling", "generating"):
         if running_model_id != selected_id or running_settings != selected_settings:
             config_dirty = True
 
-    active_ctx = int(running_settings.get("ctx") or 0) if managed else int(selected_settings.get("ctx") or 0)
+    active_ctx = (
+        int(running_settings.get("ctx") or 0)
+        if managed
+        else (0 if external else int(selected_settings.get("ctx") or 0))
+    )
     ctx_total = slot_info["n_ctx"] or (active_ctx if active_ctx > 0 else None)
     ctx_used = slot_info["cached_tokens"]
     if state_str == "prefilling" and journal["prefill_tokens"]:
@@ -1965,6 +1989,39 @@ def compute_status() -> dict[str, Any]:
 
     run_ctx_short = format_ctx_short(int(ctx_total)) if ctx_total else ""
     sel_ctx_short = format_ctx_short(int(selected_settings["ctx"])) if selected_settings.get("ctx") else ""
+
+    if active_model_obj:
+        run_name = active_model_obj["name"]
+        run_short_name = active_model_obj["short_name"]
+        run_quant = active_model_obj["quant"]
+        run_alias = active_model_obj["alias"]
+    elif managed and running_meta.get("name"):
+        run_name = str(running_meta["name"])
+        run_short_name = run_name.split()[0].split("-")[0]
+        run_quant = str(running_meta.get("quant") or "")
+        run_alias = str(running_meta.get("alias") or "")
+    elif external:
+        run_name = external_alias or "External LLM"
+        run_short_name = external_alias or "LLM"
+        run_quant = ""
+        run_alias = external_alias
+    else:
+        run_name = selected_model["name"] if selected_model else "Local LLM"
+        run_short_name = selected_model["short_name"] if selected_model else "LLM"
+        run_quant = selected_model["quant"] if selected_model else ""
+        run_alias = ""
+
+    prefill_progress = journal["prefill_progress"]
+    prefill_tokens = journal["prefill_tokens"]
+    if state_str == "prefilling" and slot_info["n_prompt_tokens"] > 0:
+        if not prefill_tokens:
+            prefill_tokens = slot_info["n_prompt_tokens"]
+        if slot_info["n_prompt_tokens_processed"] > 0:
+            slot_prog = min(1.0, max(0.0, slot_info["n_prompt_tokens_processed"] / slot_info["n_prompt_tokens"]))
+            if prefill_progress is None or slot_prog > prefill_progress:
+                prefill_progress = round(slot_prog, 3)
+
+    live_gen_tokens = max(int(journal["live_gen_tokens"] or 0), int(slot_info["n_decoded"] or 0))
 
     return {
         "state": state_str,
@@ -1995,22 +2052,10 @@ def compute_status() -> dict[str, Any]:
         },
         "running": {
             "model_id": running_model_id if managed else (active_model_obj["id"] if active_model_obj else ""),
-            "name": (
-                active_model_obj["name"]
-                if active_model_obj
-                else (external_alias or (selected_model["name"] if selected_model else "Local LLM"))
-            ),
-            "short_name": (
-                active_model_obj["short_name"]
-                if active_model_obj
-                else (external_alias or (selected_model["short_name"] if selected_model else "LLM"))
-            ),
-            "quant": (
-                active_model_obj["quant"]
-                if active_model_obj
-                else (selected_model["quant"] if selected_model else "")
-            ),
-            "alias": active_model_obj["alias"] if active_model_obj else external_alias,
+            "name": run_name,
+            "short_name": run_short_name,
+            "quant": run_quant,
+            "alias": run_alias,
             "ctx": int(ctx_total) if ctx_total else 0,
             "ctx_short": run_ctx_short,
             "kv_quant": running_settings.get("kv_quant", "") if managed else "",
@@ -2022,11 +2067,11 @@ def compute_status() -> dict[str, Any]:
             "ctx_used": ctx_used,
             "ctx_percent": ctx_pct,
             "is_processing": slot_info["is_processing"],
-            "prefill_progress": journal["prefill_progress"],
-            "prefill_tokens": journal["prefill_tokens"],
+            "prefill_progress": prefill_progress,
+            "prefill_tokens": prefill_tokens,
             "prefill_tps": journal["prefill_tps"],
             "live_decode_tps": journal["live_decode_tps"],
-            "live_gen_tokens": journal["live_gen_tokens"] if journal["live_gen_tokens"] is not None else slot_info["n_decoded"],
+            "live_gen_tokens": live_gen_tokens,
             "last_prompt_tps": journal["last_prompt_tps"],
             "last_eval_tps": journal["last_eval_tps"],
             "draft_acceptance": journal["draft_acceptance"],

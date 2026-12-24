@@ -121,7 +121,7 @@ Column {
         case "failed":
             return "error_outline";
         default:
-            return "auto_awesome";
+            return "network_intelligence";
         }
     }
 
@@ -130,8 +130,8 @@ Column {
         const elapsedStr = elapsed > 0 ? (" · " + elapsed + "s") : "";
         switch (state) {
         case "generating": {
-            const tps = tel?.live_decode_tps;
-            return tps ? ("Generating · " + tps.toFixed(1) + " t/s") : "Generating";
+            const tps = daemon?.effectiveDecodeTps ?? 0;
+            return tps > 0 ? ("Generating · " + tps.toFixed(1) + " t/s") : "Generating";
         }
         case "prefilling": {
             const p = tel?.prefill_progress;
@@ -153,9 +153,16 @@ Column {
     }
 
     readonly property string statusDescription: {
-        const name = daemon?.runningName || selModel?.name || "Local LLM";
-        const quant = daemon?.runningQuant || selModel?.quant || "";
-        const idStr = quant ? (name + " · " + quant) : name;
+        const useRunning = panel.state !== "off" && panel.state !== "failed";
+        const name = useRunning
+            ? (daemon?.runningName || "Local LLM")
+            : (selModel?.name || daemon?.runningName || "Local LLM");
+        const quant = useRunning
+            ? (daemon?.runningQuant || "")
+            : (selModel?.quant || "");
+        const idStr = (quant && !name.toUpperCase().includes(quant.toUpperCase()))
+            ? (name + " · " + quant)
+            : name;
         switch (state) {
         case "generating": {
             const tok = tel?.live_gen_tokens;
@@ -209,8 +216,9 @@ Column {
         if (tel?.ctx_total > 0 && daemon) {
             parts.push("KV " + daemon.formatTokens(tel?.ctx_used ?? 0) + " / " + daemon.formatTokens(tel.ctx_total));
         }
-        if (state === "generating" && tel?.live_decode_tps) {
-            parts.push("Decode " + tel.live_decode_tps.toFixed(1) + " t/s");
+        const liveTps = daemon?.effectiveDecodeTps ?? 0;
+        if (state === "generating" && liveTps > 0) {
+            parts.push("Decode " + liveTps.toFixed(1) + " t/s");
         } else if (tel?.last_eval_tps) {
             parts.push("Last " + tel.last_eval_tps.toFixed(1) + " t/s");
         }
@@ -226,8 +234,9 @@ Column {
     }
 
     readonly property string inferenceBadge: {
-        if (state === "generating" && tel?.live_decode_tps)
-            return tel.live_decode_tps.toFixed(1) + " t/s";
+        const liveTps = daemon?.effectiveDecodeTps ?? 0;
+        if (state === "generating" && liveTps > 0)
+            return liveTps.toFixed(1) + " t/s";
         if (state === "prefilling" && tel?.prefill_progress !== null && tel?.prefill_progress !== undefined)
             return Math.round(tel.prefill_progress * 100) + "%";
         if (tel?.ctx_total > 0)
@@ -288,7 +297,7 @@ Column {
 
     CcEmptyState {
         visible: panel.models.length === 0
-        iconName: "auto_awesome"
+        iconName: "network_intelligence"
         title: "No GGUF models found in ~/models"
     }
 
@@ -318,50 +327,53 @@ Column {
                     panel.daemon?.stop();
             }
 
-            accessory: Row {
-                spacing: Theme.spacingXS
-
-                DSpinner {
-                    visible: panel.isTransitioning
-                    running: visible && panel.visible
-                    size: 18
-                    strokeWidth: 2
-                    color: panel.state === "stopping" ? Theme.warning : Theme.primary
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-
-                DActionButton {
-                    visible: panel.isLive
-                    buttonSize: Theme.buttonHeightXS
-                    iconSize: Theme.iconSizeSmall
-                    iconName: "refresh"
-                    iconColor: Theme.surfaceText
-                    Accessible.name: "Restart server"
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: panel.daemon?.restart()
-                }
+            accessory: DActionButton {
+                visible: panel.isLive
+                buttonSize: Theme.buttonHeightXS
+                iconSize: Theme.iconSizeSmall
+                iconName: "refresh"
+                iconColor: Theme.surfaceText
+                Accessible.name: "Restart server"
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: panel.daemon?.restart()
             }
 
             body: Column {
+                id: progressBody
                 width: parent.width
                 visible: panel.isWorking || panel.isTransitioning
                 spacing: Theme.spacingXXS
 
+                readonly property bool hasDeterminatePrefill: panel.state === "prefilling"
+                    && panel.tel?.prefill_progress !== null
+                    && panel.tel?.prefill_progress !== undefined
+                    && panel.tel.prefill_progress > 0
+                readonly property bool showWave: panel.state === "generating" || hasDeterminatePrefill
+
+                DLinearProgress {
+                    width: parent.width
+                    visible: !progressBody.showWave
+                    indeterminate: true
+                    color: panel.state === "stopping" ? Theme.warning : Theme.primary
+                    trackColor: Theme.chipSurface
+                }
+
                 M3WaveProgress {
                     width: parent.width
                     height: 8
+                    visible: progressBody.showWave
                     isPlaying: visible && panel.visible
                     lineWidth: 2
-                    amp: panel.isWorking ? 1.8 : 1.2
+                    amp: 1.8
                     wavelength: 18
-                    fillColor: panel.state === "stopping" ? Theme.warning : Theme.primary
+                    showPlayhead: false
+                    roundEnds: true
+                    fillColor: Theme.primary
                     playheadColor: fillColor
                     value: {
-                        if (panel.state === "prefilling" && panel.tel?.prefill_progress !== null && panel.tel?.prefill_progress !== undefined)
+                        if (progressBody.hasDeterminatePrefill)
                             return Math.max(0.04, Math.min(1.0, panel.tel.prefill_progress));
-                        if (panel.state === "generating")
-                            return 1.0;
-                        return 0.65;
+                        return 1.0;
                     }
                 }
             }
