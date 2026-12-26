@@ -232,6 +232,16 @@ hl.on("input.keyboard.key", function(keycode, _time_ms, state)
 	end
 end)
 
+-- Treat Ctrl+Left-Click (e.g. opening links in terminals/browsers) as a Ctrl
+-- chord so releasing Left Ctrl afterwards doesn't toggle Discord mute.
+-- NOTE: If Hyprland adds a mouse button event to hl.on() (like input.keyboard.key),
+-- this can be moved off hl.bind() into that listener instead.
+hl.bind("CTRL + mouse:272", function()
+	if lctrl_down then
+		lctrl_used_as_chord = true
+	end
+end, { non_consuming = true, transparent = true })
+
 local spotify_transitioning = false
 local spotify_swallow_active = false
 local saved_swallow_focus_click = false
