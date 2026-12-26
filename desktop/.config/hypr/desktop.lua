@@ -87,14 +87,26 @@ hl.on("monitor.layout_changed", function()
 	sync_pip_mode()
 end)
 
--- 4. Pin all games to primary monitor DP-1 on Desktop
+-- 4. Pin all games to primary monitor DP-1 on Desktop and tag them as game content
+--    so misc.vrr = 3 (fullscreen_game) engages VRR even for XWayland/Proton games
+--    that don't advertise wp_content_type_v1 natively.
 hl.window_rule({
-	match = { class = "^(steam_app_.*|.*\\.exe.*|pengvin-title)$" },
+	match = { class = "^(steam_app_.*|.*\\.exe.*|gamescope)$" },
 	monitor = "DP-1",
+	content = "game",
 })
 hl.window_rule({
 	match = { class = "^(steam_proton|fortniteclient-win64-shipping\\.exe)$", title = "^(Fortnite.*)$" },
 	monitor = "DP-1",
+	content = "game",
+})
+-- Keep GTA 6 (PengVIn) at fixed 180 Hz: long VRR + 3x FSR MFG sessions build up
+-- temporary IPS polarity bias (triggering save-screen / low-Hz flicker), while
+-- PengVIn's MAILBOX swapchain already avoids tearing without VRR.
+hl.window_rule({
+	match = { class = "^(pengvin-title)$" },
+	monitor = "DP-1",
+	no_vrr = true,
 })
 
 -- 5. Dux Settings / Loupe placement is handled monitor-agnostically by

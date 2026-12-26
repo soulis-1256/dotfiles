@@ -128,7 +128,10 @@ hl.config({
 	misc = {
 		disable_hyprland_logo = true,
 		disable_splash_rendering = true,
-		vrr = 1,
+		-- 3 = fullscreen_game: engage VRR only for fullscreen game/video content
+		-- so desktop and fullscreen static apps (e.g. Loupe/browser) stay locked at
+		-- max Hz instead of dropping to the monitor's 48Hz VRR floor.
+		vrr = 3,
 	},
 	cursor = {
 		no_hardware_cursors = 0,
