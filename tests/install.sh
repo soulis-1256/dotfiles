@@ -66,11 +66,19 @@ DEFAULTS
     else
         [[ ! -e "$mimeapps" ]]
     fi
+    [[ ! -e "$HOME/.local/state/dms/session.json" ]]
+    grep -q 'Dux Night Mode Preview' "$tmp/log"
     [[ "$(grep -c 'Backup Preview' "$tmp/log")" == 2 ]]
     [[ ! -L "$HOME/.bashrc" && ! -e "$HOME/.profile" ]]
     ! compgen -G "$HOME/.config_backup_*" >/dev/null || exit 1
 
     install_profile
+    [[ -f "$HOME/.local/state/dms/session.json" && ! -L "$HOME/.local/state/dms/session.json" ]]
+    python3 - "$HOME/.local/state/dms/session.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["nightModeEnabled"] is True and d["nightModeTemperature"] == 5800, d
+PY
     [[ -f "$mimeapps" && ! -L "$mimeapps" ]]
     grep -Fxq 'image/jpeg=org.gnome.Loupe.desktop' "$mimeapps"
     grep -Fxq 'video/mp4=vlc.desktop' "$mimeapps"
@@ -105,7 +113,22 @@ DEFAULTS
     if [[ "$profile" != common ]]; then
         [[ "$HOME/.config/hypr/$profile.lua" -ef "$profile/.config/hypr/$profile.lua" ]]
     fi
+    # Verify existing session.json keys are preserved while night mode is enforced.
+    cat > "$HOME/.local/state/dms/session.json" <<'SESSION'
+{
+  "wallpaperPath": "/tmp/wall.png",
+  "nightModeEnabled": false,
+  "nightModeTemperature": 4500,
+  "configVersion": 8
+}
+SESSION
     install_profile
+    python3 - "$HOME/.local/state/dms/session.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["wallpaperPath"] == "/tmp/wall.png", d
+assert d["nightModeEnabled"] is True and d["nightModeTemperature"] == 5800, d
+PY
     cmp "$mimeapps" "$tmp/after"
     [[ "$(find "$HOME" -maxdepth 1 -name '.config_backup_*' | wc -l)" == 1 ]]
     install_profile --dry-run --unstow

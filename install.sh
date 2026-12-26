@@ -338,6 +338,84 @@ configure_oo7_pam() {
     echo "[oo7 PAM] Configured and validated. Keyring auto-unlock applies on next login."
 }
 
+# Enforce Dux night mode defaults in ~/.local/state/dms/session.json.
+# Dux 2.x stores night mode in SessionData (session.json) rather than settings.json,
+# and session.json also holds noisy per-machine runtime state we do not want in Git.
+configure_dms_night_mode() {
+    local session_file="$TARGET_DIR/.local/state/dms/session.json"
+    local target_temp=5800
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo -e "${YELLOW}[Warning]${NC} python3 not found; skipping Dux night mode enforcement in $session_file." >&2
+        return 0
+    fi
+
+    local status=0
+    python3 - "$session_file" "$target_temp" "$DRY_RUN" <<'PY' || status=$?
+import json, os, sys, tempfile
+
+path, temp_str, dry_run_str = sys.argv[1], sys.argv[2], sys.argv[3]
+target_temp = int(temp_str)
+dry_run = (dry_run_str == "true")
+
+data = {}
+existed = os.path.exists(path)
+if existed:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                print(f"[Warning] {path} is not a JSON object; leaving it unchanged.", file=sys.stderr)
+                sys.exit(2)
+            data = parsed
+    except Exception as exc:
+        print(f"[Warning] Could not parse {path} ({exc}); leaving it unchanged.", file=sys.stderr)
+        sys.exit(2)
+
+if data.get("nightModeEnabled") is True and data.get("nightModeTemperature") == target_temp:
+    sys.exit(1)
+
+if dry_run:
+    sys.exit(0)
+
+data["nightModeEnabled"] = True
+data["nightModeTemperature"] = target_temp
+if not existed and "configVersion" not in data:
+    data["configVersion"] = 8
+
+parent = os.path.dirname(path)
+os.makedirs(parent, exist_ok=True)
+mode = (os.stat(path).st_mode & 0o777) if existed else 0o644
+fd, tmp_path = tempfile.mkstemp(prefix=".session.json.", dir=parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp_path, mode)
+    os.replace(tmp_path, path)
+except Exception:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
+PY
+
+    if [[ "$status" -eq 0 ]]; then
+        if [[ "$DRY_RUN" == true ]]; then
+            echo -e "${YELLOW}[Dux Night Mode Preview]${NC} Would enforce nightModeEnabled=true, nightModeTemperature=${target_temp} in $session_file"
+        else
+            echo "[Dux Night Mode] Enforced nightModeEnabled=true, nightModeTemperature=${target_temp}K in $session_file."
+            if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v dms >/dev/null 2>&1; then
+                dms ipc call night setTargetTemp "$target_temp" >/dev/null 2>&1 || true
+                dms ipc call night enable >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+}
+
 # hyprctl needs HYPRLAND_INSTANCE_SIGNATURE; it is unset over SSH and on a TTY.
 hyprctl_reload() {
     if ! command -v hyprctl &>/dev/null; then
@@ -422,6 +500,7 @@ main() {
     fi
 
     if [[ "$DRY_RUN" == true ]]; then
+        configure_dms_night_mode
         if [[ "$SKIP_OO7_PAM" == false ]]; then
             configure_oo7_pam
         fi
@@ -431,6 +510,8 @@ main() {
 
     stow "${stow_flags[@]}" -v "${packages[@]}"
     trap - EXIT
+
+    configure_dms_night_mode
 
     if ! "$DOTFILES_DIR/tools/default-apps.sh"; then
         echo "[Warning] Could not set default apps. Check xdg-utils and rerun ./tools/default-apps.sh." >&2
