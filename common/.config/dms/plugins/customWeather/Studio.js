@@ -31,6 +31,11 @@ function classify(cCode, day) {
     return "cloudy";
 }
 
+function isAnimated(kind) {
+    return !kind.startsWith("clear") && !kind.startsWith("partly")
+        && kind !== "cloudy" && kind !== "fog";
+}
+
 // Distances below are percentages of the square icon.
 function layer(c, image, x, y, width, height) {
   c.drawImage(image, x - width / 2, y - height / 2, width, height);
@@ -59,7 +64,7 @@ function glow(c, x, y, radius, color, alpha) {
 // silhouette at bar size and tuck the lower tip behind the cloud at night.
 function studioMoon(c, w) {
   c.save();
-  c.translate(w.partly ? 38 : 51, w.partly ? 38 + w.wave * .6 : 49);
+  c.translate(w.partly ? 38 : 51, w.partly ? 38 : 49);
   if (w.partly) c.scale(.8, .8);
   c.rotate(-.72);
   const radius = 40;
@@ -100,11 +105,11 @@ function studioMoon(c, w) {
 }
 
 function sky(c, w) {
-  const {images, day, partly, wave} = w;
+  const {images, day, partly} = w;
   if (day) {
     const radius = partly ? 32 : 39;
     const x = partly ? 38 : 50;
-    const y = partly ? 38 + wave * .6 : 50;
+    const y = partly ? 38 : 50;
     const g = c.createLinearGradient(x - radius * .4, y - radius, x + radius * .4, y + radius);
     g.addColorStop(0, "#ffe667");
     g.addColorStop(.52, "#ffb320");
@@ -114,24 +119,23 @@ function sky(c, w) {
     studioMoon(c, w);
   }
   if (partly) {
-    if (day) layer(c, images.cloud, 59 + wave, 64, 83, 58);
-    else layer(c, images.cloud, 63 + wave, 67, 79, 56);
+    if (day) layer(c, images.cloud, 59, 64, 83, 58);
+    else layer(c, images.cloud, 63, 67, 79, 56);
   }
 }
 
 function overcast(c, w) {
-  layer(c, w.images.rain, 61 + w.wave, 39, 82, 57);
-  layer(c, w.images.cloud, 46 - w.wave, 56, 95, 63);
+  layer(c, w.images.rain, 61, 39, 82, 57);
+  layer(c, w.images.cloud, 46, 56, 95, 63);
 }
 
 function fog(c, w) {
-  const {images, time, wave} = w;
+  const {images} = w;
   layer(c, images.cloud, 50, 37, 82, 46);
   // A darker bank between the light ones separates the horizontal strata.
-  layer(c, images.rain, 51 - wave * 3, 54, 94, 29);
+  layer(c, images.rain, 51, 54, 94, 29);
   for (let i = 0; i < 3; i++) {
-    const x = [46, 51, 45][i] + Math.sin(time * .9 + i * 2) * 4;
-    layer(c, images.fog, x, 43 + 15 * i, [88, 97, 81][i], 25);
+    layer(c, images.fog, [46, 51, 45][i], 43 + 15 * i, [88, 97, 81][i], 25);
   }
 }
 
@@ -344,7 +348,6 @@ function weatherFrame(c, size, kind, ms, light, images, stormMs = ms, variation 
     small: size <= 30, time: ms / 1000, stormTime: stormMs / 1000, variation,
     day: kind.endsWith("day"), partly: kind.startsWith("partly"),
     storm: kind.startsWith("thunder"), hail: kind === "thunder-hail",
-    wave: Math.sin(ms * TAU / 6700),
     level: kind === "drizzle" ? 0 : kind.startsWith("light") ? 1 : kind.startsWith("heavy") ? 3 : 2
   };
   c.clearRect(0, 0, size, size);
@@ -365,7 +368,7 @@ function weatherFrame(c, size, kind, ms, light, images, stormMs = ms, variation 
     if (w.hail) precipitation(c, w, "hail");
     if (storm) layer(c, w.images.storm, 46, 28, 91, 61);
     else if (w.level === 3) layer(c, w.images.rain, 53, 28, 94, 59);
-    layer(c, w.images[body], 50 + w.wave * .6, 34, 104, 67);
+    layer(c, w.images[body], 50, 34, 104, 67);
     if (storm) lightning(c, w);
   }
   c.restore();

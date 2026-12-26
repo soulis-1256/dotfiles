@@ -21,26 +21,15 @@ Canvas {
         fog: Qt.resolvedUrl("layers/fog.png").toString()
     })
 
-    // Clear skies are static. Only animate an icon when its window is visible.
+    // Only precipitation and storms animate, and only while their window is visible.
     readonly property bool moving: root.animated && root.visible && root.opacity > 0.01
-        && root.Window.window !== null && root.Window.window.visible && !root.kind.startsWith("clear")
-    readonly property bool precipitating: !kind.startsWith("partly") && kind !== "cloudy" && kind !== "fog"
+        && root.Window.window !== null && root.Window.window.visible && Studio.isAnimated(root.kind)
     property real elapsedMs: 0
 
     FrameAnimation {
-        running: root.moving && root.precipitating
+        running: root.moving
         onTriggered: {
             root.elapsedMs += Math.min(frameTime, 0.1) * 1000;
-            root.requestPaint();
-        }
-    }
-
-    Timer {
-        interval: 66
-        repeat: true
-        running: root.moving && !root.precipitating
-        onTriggered: {
-            root.elapsedMs += interval;
             root.requestPaint();
         }
     }

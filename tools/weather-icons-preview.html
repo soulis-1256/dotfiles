@@ -19,8 +19,6 @@
       --primary-soft: rgba(255, 78, 102, 0.14);
       --hero-bg: #121826;
       --bar-bg: rgba(11, 15, 26, 0.92);
-      --overview-chip: #162033;
-      --overview-chip-ring: rgba(230, 237, 247, 0.12);
       --shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
     }
 
@@ -38,8 +36,6 @@
       --primary-soft: rgba(56, 189, 248, 0.14);
       --hero-bg: #162033;
       --bar-bg: rgba(15, 23, 42, 0.92);
-      --overview-chip: #1e293b;
-      --overview-chip-ring: rgba(241, 245, 249, 0.12);
     }
 
     body[data-theme="light"] {
@@ -56,8 +52,6 @@
       --primary-soft: rgba(255, 78, 102, 0.12);
       --hero-bg: #ffffff;
       --bar-bg: rgba(241, 245, 249, 0.92);
-      --overview-chip: #1e293b;
-      --overview-chip-ring: rgba(15, 23, 42, 0.12);
       --shadow: 0 12px 32px rgba(15, 23, 42, 0.10);
     }
 
@@ -374,8 +368,6 @@
       height: 96px;
       display: grid;
       place-items: center;
-      background: var(--primary);
-      clip-path: var(--condition-shape);
     }
 
     /* Overview Card Row + Compact previews */
@@ -407,17 +399,6 @@
       align-items: center;
       gap: 12px;
       min-width: 0;
-    }
-
-    .overview-chip {
-      width: 44px;
-      height: 44px;
-      border-radius: 14px;
-      background: var(--overview-chip);
-      border: 1px solid var(--overview-chip-ring);
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
     }
 
     .overview-title {
@@ -828,7 +809,7 @@
               </div>
             </div>
             <div class="hero-emblem" id="heroEmblem">
-              <canvas id="heroIconCanvas" width="96" height="96" style="width: 48px; height: 48px;"></canvas>
+              <canvas id="heroIconCanvas" width="192" height="192" style="width: 96px; height: 96px;"></canvas>
             </div>
           </div>
 
@@ -836,9 +817,7 @@
           <div class="overview-pair">
             <div class="overview-card">
               <div class="overview-row-left">
-                <div class="overview-chip">
-                  <canvas id="overviewRowCanvas" width="52" height="52" style="width: 26px; height: 26px;"></canvas>
-                </div>
+                <canvas id="overviewRowCanvas" width="96" height="96" style="width: 48px; height: 48px;"></canvas>
                 <div style="min-width: 0;">
                   <div class="overview-title" id="overviewTitle">Partly Cloudy</div>
                   <div class="overview-sub" id="overviewSub">Feels Like 17° · 58% · 12 km/h</div>
@@ -1071,7 +1050,6 @@
 
     const byId = id => document.getElementById(id);
     const condition = byId("condition");
-    const badge = byId("heroEmblem");
     let activeKind = "thunder";
     let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
     let speed = 1;
@@ -1119,31 +1097,11 @@
       byId("galleryGrid").appendChild(card);
     }
 
-    // Approximate the condition-dependent Material silhouettes in WeatherHero.qml.
-    function badgeOutline(cond) {
-      if (cond.category === "fog") return "circle(50%)";
-      const [lobes, depth] = {
-        clear: cond.kind === "clear-day" ? [8, 6] : [9, 3],
-        clouds: [8, 3],
-        rain: [4, 6],
-        snow: [12, 3],
-        storm: [14, 6]
-      }[cond.category];
-      const points = [];
-      for (let i = 0; i < 144; i++) {
-        const angle = TAU * i / 144;
-        const r = 50 - depth * (1 - Math.cos(lobes * angle)) / 2;
-        points.push(`${50 + r * Math.cos(angle)}% ${50 + r * Math.sin(angle)}%`);
-      }
-      return "polygon(" + points.join(",") + ")";
-    }
-
     function selectCondition(kind) {
       const cond = CONDITIONS.find(c => c.kind === kind);
       activeKind = condition.value = kind;
       byId("btnStrike").hidden = cond.category !== "storm";
       if (cond.category === "storm") stormStart[kind] = elapsed - (playing ? 0 : 620);
-      badge.style.setProperty("--condition-shape", badgeOutline(cond));
       byId("stageActiveHint").textContent = `${cond.name} · WMO ${cond.codesLabel}`;
       byId("barTempText").textContent = cond.temp + "C";
       document.querySelectorAll("#heroTemp, #overviewTemp, #compactTemp")
@@ -1222,7 +1180,7 @@
 
     function draw(id, size, kind = activeKind, light = document.body.dataset.theme === "light") {
       const cv = byId(id);
-      if (animating && offscreen.has(cv)) return;
+      if (animating && (offscreen.has(cv) || !isAnimated(kind))) return;
       const target = Math.round(size * Math.max(1, devicePixelRatio));
       if (cv.width !== target || cv.height !== target || !cv.style.width) {
         cv.width = cv.height = target;
@@ -1238,8 +1196,8 @@
     function paintAll() {
       draw("brandCanvas", 22, "partly-day");
       draw("barIconCanvas", 30);
-      draw("heroIconCanvas", 48, activeKind, false);
-      draw("overviewRowCanvas", 26, activeKind, false);
+      draw("heroIconCanvas", 96);
+      draw("overviewRowCanvas", 48);
       draw("overviewCompactCanvas", 28);
       FORECAST_SAMPLE.forEach((slot, i) => draw("forecast-" + i, 24, slot.kind));
       const size = Number(byId("sizeSlider").value);

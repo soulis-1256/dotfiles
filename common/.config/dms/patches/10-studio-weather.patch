@@ -1,24 +1,39 @@
 --- a/Modules/DDash/Weather/WeatherHero.qml
 +++ b/Modules/DDash/Weather/WeatherHero.qml
-@@ -1,4 +1,5 @@
+@@ -1,6 +1,6 @@
  import QtQuick
 +import "../../../StudioWeather" as Studio
  import qs.Common
  import qs.Services
  import qs.DCommon.Widgets
-@@ -148,11 +149,11 @@
-         shape: Visuals.conditionShape(root.weather.wCode, root.weather.isDay)
-         color: Theme.primary
+-import "WeatherVisuals.js" as Visuals
  
+@@ -137,22 +137,15 @@
+         fontSizeMode: Text.HorizontalFit
+     }
+ 
+-    DMaterialShape {
++    Studio.WeatherIcon {
+         id: emblem
+         anchors.right: parent.right
+         anchors.rightMargin: Theme.spacingL
+         anchors.top: parent.top
+         anchors.topMargin: root.wide ? (root.height - height) / 2 : Theme.spacingL + (root.showCity && root.cityText !== "" ? Theme.fontSizeMedium + Theme.spacingXS : 0)
+-        width: Math.min(Theme.iconSize * 4, root.height - Theme.spacingL * 2)
+-        height: width
+-        shape: Visuals.conditionShape(root.weather.wCode, root.weather.isDay)
+-        color: Theme.primary
+-
 -        DIcon {
-+        Studio.WeatherIcon {
-             anchors.centerIn: parent
+-            anchors.centerIn: parent
 -            name: WeatherService.getWeatherIcon(root.weather.wCode, root.weather.isDay)
-+            code: root.weather.wCode ?? 3
-+            isDay: root.weather.isDay ?? true
-             size: parent.width / 2
+-            size: parent.width / 2
 -            color: Theme.onPrimary
-         }
+-        }
++        size: Math.max(0, Math.min(Theme.iconSize * 4, root.height - Theme.spacingL * 2))
++        code: root.weather.wCode ?? 3
++        isDay: root.weather.isDay ?? true
++        light: Theme.isLightMode
      }
  }
 --- a/Modules/DDash/Weather/WeatherForecastChart.qml
@@ -73,13 +88,17 @@
  
 --- a/Modules/DDash/Overview/WeatherOverviewCard.qml
 +++ b/Modules/DDash/Overview/WeatherOverviewCard.qml
-@@ -1,4 +1,5 @@
+@@ -1,8 +1,8 @@
  import QtQuick
 +import "../../../StudioWeather" as Studio
  import qs.Common
  import qs.Services
  import qs.DCommon.Widgets
-@@ -29,7 +30,6 @@
+ import qs.Modules.DDash
+ import qs.Modules.DDash.Weather
+-import "../Weather/WeatherVisuals.js" as Visuals
+ 
+@@ -29,7 +29,6 @@
              return wide ? readingsText : feelsLikeText;
          return showCity && !wide ? cityText : "";
      }
@@ -87,7 +106,7 @@
      readonly property string tempText: available ? WeatherService.currentTempText(false) : I18n.tr("No Weather")
      readonly property string conditionText: available ? WeatherService.getWeatherCondition(WeatherService.weather.wCode) : ""
      readonly property string feelsLikeText: {
-@@ -56,6 +56,27 @@
+@@ -56,6 +55,27 @@
      clickable: true
      pad: compact ? Theme.spacingS : Theme.spacingM
  
@@ -115,7 +134,7 @@
      function syncWeatherRef(wanted) {
          if (wanted === weatherRefHeld)
              return;
-@@ -93,11 +114,9 @@
+@@ -93,11 +113,9 @@
                      width: Math.min(parent.height, parent.width * DashMetrics.weatherCompactIconRatio)
                      height: width
  
@@ -128,29 +147,51 @@
                          visible: root.available || !WeatherService.weather.loading
                      }
  
-@@ -150,11 +169,9 @@
-                 shape: Visuals.conditionShape(WeatherService.weather.wCode, WeatherService.weather.isDay)
-                 color: root.chipColor
+@@ -143,20 +161,16 @@
+         Item {
+             id: stackedLayout
+ 
+-            DMaterialShape {
++            Item {
+                 id: stackedChip
+                 width: Math.min(parent.width * 0.5, parent.height * 0.42)
+                 height: width
+-                shape: Visuals.conditionShape(WeatherService.weather.wCode, WeatherService.weather.isDay)
+-                color: root.chipColor
  
 -                DIcon {
 +                ConditionIcon {
                      anchors.centerIn: parent
 -                    name: root.iconName
-                     size: parent.width * 0.55
+-                    size: parent.width * 0.55
 -                    color: root.accentColor
++                    size: parent.width
                      visible: root.available || !WeatherService.weather.loading
                  }
  
-@@ -258,11 +275,9 @@
-                 shape: Visuals.conditionShape(WeatherService.weather.wCode, WeatherService.weather.isDay)
-                 color: root.chipColor
- 
--                DIcon {
-+                ConditionIcon {
+                 DSpinner {
                      anchors.centerIn: parent
+@@ -250,20 +264,10 @@
+             anchors.verticalCenter: parent.verticalCenter
+             spacing: Theme.spacingM
+ 
+-            DMaterialShape {
++            ConditionIcon {
+                 id: iconChip
+                 anchors.verticalCenter: parent.verticalCenter
+-                width: Math.min(DashMetrics.weatherChipSize, root.height - root.pad * 2)
+-                height: width
+-                shape: Visuals.conditionShape(WeatherService.weather.wCode, WeatherService.weather.isDay)
+-                color: root.chipColor
+-
+-                DIcon {
+-                    anchors.centerIn: parent
 -                    name: root.iconName
-                     size: Theme.iconSize
+-                    size: Theme.iconSize
 -                    color: root.accentColor
-                 }
+-                }
++                size: Math.max(0, Math.min(DashMetrics.weatherChipSize, root.height - root.pad * 2))
              }
+ 
+             Column {
  
