@@ -41,6 +41,7 @@ _G.hyprbars_blacklist = {
 	classes = {
 		-- Dux Labs apps (native CSD headerbars)
 		"dev\\.duxlabs\\..*",
+		"dev\\.naelu\\.naelu",
 		"com\\.danklinux\\..*",
 		"dfiles",
 		"dux-.*",
