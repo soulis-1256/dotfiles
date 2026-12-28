@@ -275,10 +275,6 @@
           "overflowMode": "section",
           "mediaSmoothLyrics": false,
           "audioScrollMode": "volume"
-        },
-        {
-          "id": "localLlm",
-          "enabled": true
         }
       ],
       "centerWidgets": [
@@ -310,6 +306,10 @@
         }
       ],
       "rightWidgets": [
+        {
+          "id": "localLlm",
+          "enabled": true
+        },
         {
           "id": "systemTray",
           "enabled": true,
@@ -353,7 +353,7 @@
         }
       ],
       "spacing": 0,
-      "innerPadding": 12,
+      "innerPadding": 14,
       "barInsetPadding": 0,
       "bottomGap": 0,
       "transparency": 1,
@@ -429,10 +429,6 @@
           "workspaceIndicatorRoundness": 50,
           "groupWorkspaceApps": false,
           "workspaceAppIconSizeOffset": 6
-        },
-        {
-          "id": "localLlm",
-          "enabled": true
         }
       ],
       "centerWidgets": [],
@@ -445,6 +441,10 @@
           "id": "spacer",
           "enabled": true,
           "size": 50
+        },
+        {
+          "id": "localLlm",
+          "enabled": true
         },
         {
           "id": "systemTray",
@@ -528,7 +528,7 @@
         }
       ],
       "spacing": 0,
-      "innerPadding": 9,
+      "innerPadding": 11,
       "barInsetPadding": -1,
       "bottomGap": 0,
       "transparency": 1,

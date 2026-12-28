@@ -30,8 +30,40 @@ RUNNING_FILE = STATE_DIR / "running.json"
 TRANSITION_FILE = STATE_DIR / "transition.json"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "local-llm"
 GGUF_CACHE_FILE = CACHE_DIR / "gguf-meta.json"
-GGUF_CACHE_VERSION = 7
+GGUF_CACHE_VERSION = 8
 DEFAULT_MTP_DRAFT_UBATCH = 256
+
+DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
+    "strict": {
+        "label": "Strict",
+        "temp": 0.7,
+        "top_p": 0.9,
+        "top_k": 20,
+        "min_p": 0.05,
+        "presence_penalty": 0.5,
+    },
+    "official": {
+        "label": "Official",
+        "use_model_defaults": True,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+    },
+    "balanced": {
+        "label": "Official + Anti-loop",
+        "use_model_defaults": True,
+        "min_p": 0.0,
+        "presence_penalty": 0.5,
+    },
+    "no_think": {
+        "label": "Fast (No-Think)",
+        "temp": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 1.5,
+        "disable_thinking": True,
+    },
+}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "models_dir": "~/models",
@@ -40,6 +72,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "default_binary": "",
     "default_env": {},
     "default_kv_quant": "q8_0",
+    "default_profile": "strict",
+    "profiles": {},
     "ignore": [],
 }
 
@@ -182,9 +216,129 @@ def load_config() -> dict[str, Any]:
         cfg.update(raw)
         if isinstance(raw.get("default_env"), dict):
             cfg["default_env"] = {str(k): str(v) for k, v in raw["default_env"].items()}
+        if isinstance(raw.get("profiles"), dict):
+            cfg["profiles"] = {str(k): v for k, v in raw["profiles"].items()}
+        else:
+            cfg["profiles"] = {}
         if isinstance(raw.get("ignore"), list):
             cfg["ignore"] = [str(x) for x in raw["ignore"]]
     return cfg
+
+
+def _fmt_num(val: Any, sig: int = 4) -> str:
+    f = float(val)
+    if f == int(f):
+        return str(int(f))
+    return f"{f:.{sig}g}"
+
+
+def _merge_profile_dicts(base: dict[str, dict[str, Any]], extra: Any) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {k: dict(v) for k, v in base.items()}
+    if not isinstance(extra, dict):
+        return merged
+    for raw_k, raw_v in extra.items():
+        pid = str(raw_k).strip()
+        if not pid:
+            continue
+        if raw_v is None or raw_v is False or (isinstance(raw_v, dict) and raw_v.get("disabled") is True):
+            merged.pop(pid, None)
+            continue
+        if isinstance(raw_v, dict):
+            cur = dict(merged.get(pid) or {})
+            cur.update(raw_v)
+            merged[pid] = cur
+    return merged
+
+
+def _build_profile_record(
+    pid: str,
+    spec: dict[str, Any],
+    sampling: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    samp = sampling or {}
+    use_model = bool(spec.get("use_model_defaults", False))
+    temp = spec.get("temp") if "temp" in spec else (samp.get("temp") if use_model else None)
+    top_p = spec.get("top_p") if "top_p" in spec else (samp.get("top_p") if use_model else None)
+    top_k = spec.get("top_k") if "top_k" in spec else (samp.get("top_k") if use_model else None)
+    if "min_p" in spec:
+        min_p = spec.get("min_p")
+    elif use_model and samp.get("min_p") is not None:
+        min_p = samp.get("min_p")
+    else:
+        min_p = None
+    pres = spec.get("presence_penalty")
+    rep = spec.get("repeat_penalty")
+    disable_thinking = bool(spec.get("disable_thinking", False))
+    extra_args = [str(x) for x in (spec.get("extra_args") or [])] if isinstance(spec.get("extra_args"), list) else []
+
+    label = str(spec.get("label") or pid.replace("_", " ").replace("-", " ").title())
+    parts: list[str] = []
+    if disable_thinking:
+        parts.append("No thinking")
+    elif use_model:
+        parts.append("GGUF")
+    if temp is not None:
+        parts.append(f"temp {_fmt_num(temp)}")
+    if top_p is not None:
+        parts.append(f"top-p {_fmt_num(top_p)}")
+    if top_k is not None:
+        parts.append(f"top-k {int(top_k)}")
+    if min_p is not None:
+        parts.append(f"min-p {_fmt_num(min_p)}")
+    if pres is not None and float(pres) != 0.0:
+        parts.append(f"pres {_fmt_num(pres)}")
+    if rep is not None and float(rep) != 1.0:
+        parts.append(f"rep {_fmt_num(rep)}")
+    if not parts:
+        parts.append("Model defaults")
+
+    return {
+        "id": pid,
+        "label": label,
+        "summary": " · ".join(parts),
+        "temp": float(temp) if temp is not None else None,
+        "top_p": float(top_p) if top_p is not None else None,
+        "top_k": int(top_k) if top_k is not None else None,
+        "min_p": float(min_p) if min_p is not None else None,
+        "presence_penalty": float(pres) if pres is not None else None,
+        "repeat_penalty": float(rep) if rep is not None else None,
+        "disable_thinking": disable_thinking,
+        "extra_args": extra_args,
+    }
+
+
+def resolve_global_profiles(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    merged = _merge_profile_dicts(DEFAULT_PROFILES, cfg.get("profiles"))
+    if not merged:
+        merged = {k: dict(v) for k, v in DEFAULT_PROFILES.items()}
+    return [_build_profile_record(pid, spec, None) for pid, spec in merged.items()]
+
+
+def resolve_model_profiles(
+    cfg: dict[str, Any],
+    override: dict[str, Any],
+    sampling: dict[str, Any],
+    thinking: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], str]:
+    global_merged = _merge_profile_dicts(DEFAULT_PROFILES, cfg.get("profiles"))
+    override_profiles = override.get("profiles") if isinstance(override.get("profiles"), dict) else {}
+    merged = _merge_profile_dicts(global_merged, override_profiles)
+    if not merged:
+        merged = {k: dict(v) for k, v in DEFAULT_PROFILES.items()}
+
+    supports_reasoning = bool((thinking or {}).get("reasoning"))
+    records: list[dict[str, Any]] = []
+    for pid, spec in merged.items():
+        if bool(spec.get("disable_thinking")) and not supports_reasoning and pid not in override_profiles:
+            continue
+        records.append(_build_profile_record(pid, spec, sampling))
+    if not records:
+        records = [_build_profile_record(pid, spec, sampling) for pid, spec in merged.items()]
+
+    valid_ids = [r["id"] for r in records]
+    wanted_default = str(override.get("default_profile") or cfg.get("default_profile") or "strict")
+    default_id = wanted_default if wanted_default in valid_ids else valid_ids[0]
+    return records, default_id
 
 
 def resolve_default_binary(cfg: dict[str, Any]) -> str:
@@ -218,6 +372,8 @@ GGUF_SCALAR_FMTS: dict[int, str] = {
 
 KEEP_SUFFIXES = (
     ".block_count",
+    ".block_size",
+    ".conv_kernel_size",
     ".context_length",
     ".embedding_length",
     ".embedding_length_per_layer_input",
@@ -540,6 +696,73 @@ def detect_quant(path: Path, meta: dict[str, Any]) -> str:
     if isinstance(ft, int) and ft in GGUF_FILE_TYPES:
         return GGUF_FILE_TYPES[ft]
     return ""
+
+
+def format_lora_label(path: Path, model_basename: str, model_stem: str) -> str:
+    raw = path.stem
+    stripped = raw
+    matched_prefix = False
+    for prefix in (model_basename, model_stem):
+        p = prefix.strip()
+        if not p:
+            continue
+        if stripped.lower().startswith(p.lower()):
+            rem = stripped[len(p) :].lstrip("-_. ")
+            if rem:
+                stripped = rem
+                matched_prefix = True
+                break
+    if not matched_prefix:
+        l_toks = re.split(r"[-_]+", raw)
+        m_toks = re.split(r"[-_]+", model_stem)
+        common = 0
+        for a, b in zip(l_toks, m_toks):
+            if a.lower() == b.lower():
+                common += 1
+            else:
+                break
+        if common >= 2 and common < len(l_toks):
+            stripped = "-".join(l_toks[common:])
+
+    no_lora = re.sub(r"(?:^|[-_.\s]+)lora(?=$|[-_.\s]+)", " ", stripped, flags=re.IGNORECASE).strip("-_. ")
+    if no_lora:
+        stripped = no_lora
+
+    parts = [tok for tok in re.split(r"[-_\s]+", stripped) if tok]
+    formatted: list[str] = []
+    for tok in parts:
+        if re.fullmatch(r"v\d+(?:\.\d+)*", tok, flags=re.IGNORECASE):
+            formatted.append(tok.lower())
+        elif tok.islower() and any(c.isalpha() for c in tok):
+            formatted.append(tok[0].upper() + tok[1:])
+        else:
+            formatted.append(tok)
+    return " ".join(formatted) if formatted else raw
+
+
+def resolve_lora_choice(loras: list[dict[str, Any]], query: str, model_id: str) -> dict[str, Any]:
+    req = query.strip()
+    req_low = req.lower()
+    for lr in loras:
+        if (
+            lr["path"] == req
+            or lr["name"].lower() == req_low
+            or Path(lr["name"]).stem.lower() == req_low
+            or str(lr.get("label") or "").lower() == req_low
+        ):
+            return lr
+    partial = [
+        lr
+        for lr in loras
+        if req_low in lr["name"].lower() or req_low in str(lr.get("label") or "").lower()
+    ]
+    if len(partial) == 1:
+        return partial[0]
+    if len(partial) > 1:
+        matches = ", ".join(f"{lr['label']} ({lr['name']})" for lr in partial)
+        raise SystemExit(f"Ambiguous LoRA '{req}' for '{model_id}' (matches: {matches})")
+    avail = ", ".join(f"{lr['label']} ({lr['name']})" for lr in loras) or "none"
+    raise SystemExit(f"Unknown LoRA '{req}' for '{model_id}' (available: {avail})")
 
 
 def compute_kv_architecture(meta: dict[str, Any]) -> dict[str, Any]:
@@ -996,6 +1219,51 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                 draft_kv_arch = compute_kv_architecture(draft_entry[1])
             disk_gib = round(total_bytes / (1024**3), 1)
 
+            draft_arch = str(draft_entry[1].get("general.architecture") or "") if draft_entry else ""
+            draft_block_size = int(draft_entry[1].get(f"{draft_arch}.block_size") or 0) if (draft_entry and draft_arch) else 0
+            draft_conv_k = int(draft_entry[1].get(f"{draft_arch}.conv_kernel_size") or 0) if (draft_entry and draft_arch) else 0
+
+            spec_kind = ""
+            spec_label = ""
+            spec_detail = ""
+            spec_type = ""
+            spec_n_max = 0
+            spec_n_max_limit = 0
+            spec_sampling = ""
+            if draft_entry:
+                if draft_arch == "dflash":
+                    if draft_conv_k > 0 or draft_block_size >= 4:
+                        spec_kind = "dflash2" if draft_conv_k > 0 else "dflash"
+                        spec_label = "DFlash-2" if draft_conv_k > 0 else "DFlash"
+                        spec_type = "draft-dflash"
+                        spec_n_max = max(2, draft_block_size - 1) if draft_block_size >= 3 else 15
+                        spec_n_max_limit = spec_n_max
+                    else:
+                        spec_kind = "dspark"
+                        spec_label = "DSpark"
+                        spec_type = "draft-dspark"
+                        spec_n_max = 2
+                        spec_n_max_limit = max(4, draft_block_size - 1) if draft_block_size >= 3 else 4
+                else:
+                    spec_kind = "draft"
+                    spec_label = "Draft"
+                    spec_type = "draft-simple"
+                    spec_n_max = 2
+                    spec_n_max_limit = 8
+                spec_sampling = "greedy"
+                draft_gib = draft_bytes / (1024**3)
+                spec_detail = f"{draft_entry[0].name} · {draft_gib:.1f} GiB · up to {spec_n_max} tok/step"
+            elif kv_arch["nextn_layers"] > 0:
+                spec_kind = "mtp"
+                spec_label = "MTP"
+                spec_type = "draft-mtp"
+                spec_n_max = 2
+                spec_n_max_limit = 4
+                spec_sampling = "probabilistic"
+                n_nextn = int(kv_arch["nextn_layers"])
+                spec_detail = f"Built-in NextN ({n_nextn}L) · up to {spec_n_max} tok/step"
+            has_spec = bool(spec_kind)
+
             caps: list[str] = []
             if mmproj_path:
                 caps.append("vision")
@@ -1006,7 +1274,7 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
             if has_ple:
                 caps.append("engram")
             if draft_entry:
-                caps.append("dspark" if str(draft_entry[1].get("general.architecture") or "") == "dflash" else "draft")
+                caps.append(spec_kind)
             if lora_paths:
                 caps.append("lora")
             if kv_arch["recurrent_layers"] > 0 or kv_arch["swa_layers"] > 0:
@@ -1030,6 +1298,51 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                 "top_k": meta.get("general.sampling.top_k"),
                 "min_p": meta.get("general.sampling.min_p"),
             }
+            profiles, default_profile = resolve_model_profiles(cfg, override, sampling, meta.get("_thinking"))
+
+            lora_records: list[dict[str, Any]] = []
+            model_basename = str(meta.get("general.basename") or "")
+            for lp in lora_paths:
+                sz = lp.stat().st_size if lp.exists() else 0
+                lora_records.append(
+                    {
+                        "path": str(lp),
+                        "name": lp.name,
+                        "label": format_lora_label(lp, model_basename, stem),
+                        "bytes": sz,
+                        "size_mib": round(sz / (1024**2), 1),
+                    }
+                )
+            lora_records.sort(key=lambda l: (l["label"].lower(), l["name"].lower()))
+            l_counts: dict[str, int] = {}
+            for lr in lora_records:
+                key = lr["label"].lower()
+                l_counts[key] = l_counts.get(key, 0) + 1
+            for lr in lora_records:
+                if l_counts[lr["label"].lower()] > 1:
+                    lr["label"] = f"{lr['label']} ({Path(lr['name']).stem})"
+
+            raw_default_lora = override.get("default_lora")
+            default_lora_path = ""
+            if isinstance(raw_default_lora, str):
+                req_dl = raw_default_lora.strip()
+                if req_dl.lower() in ("", "off", "false", "0", "no", "none"):
+                    default_lora = False
+                elif req_dl.lower() in ("on", "true", "1", "yes"):
+                    default_lora = len(lora_records) > 0
+                else:
+                    default_lora = len(lora_records) > 0
+                    for lr in lora_records:
+                        if (
+                            lr["path"] == req_dl
+                            or lr["name"].lower() == req_dl.lower()
+                            or Path(lr["name"]).stem.lower() == req_dl.lower()
+                            or lr["label"].lower() == req_dl.lower()
+                        ):
+                            default_lora_path = lr["path"]
+                            break
+            else:
+                default_lora = bool(override.get("default_lora", len(lora_records) > 0))
 
             discovered.append(
                 {
@@ -1051,15 +1364,27 @@ def discover_models(cfg: dict[str, Any], vram_total_gib: float | None) -> list[d
                     "model_path": str(fp),
                     "mmproj_path": str(mmproj_path) if mmproj_path else "",
                     "draft_path": str(draft_entry[0]) if draft_entry else "",
-                    "draft_arch": str(draft_entry[1].get("general.architecture") or "") if draft_entry else "",
+                    "draft_arch": draft_arch,
                     "draft_bytes": draft_bytes,
                     "draft_kv_arch": draft_kv_arch,
-                    "loras": [{"path": str(lp), "name": lp.name, "bytes": lp.stat().st_size if lp.exists() else 0} for lp in lora_paths],
-                    "default_lora": bool(override.get("default_lora", len(lora_paths) > 0)),
+                    "has_spec": has_spec,
+                    "spec_kind": spec_kind,
+                    "spec_label": spec_label,
+                    "spec_detail": spec_detail,
+                    "spec_type": spec_type,
+                    "spec_n_max": spec_n_max,
+                    "spec_n_max_limit": spec_n_max_limit,
+                    "spec_sampling": spec_sampling,
+                    "default_spec": bool(override.get("default_spec", has_spec)),
+                    "loras": lora_records,
+                    "default_lora": default_lora,
+                    "default_lora_path": default_lora_path,
                     "kv_arch": kv_arch,
                     "ctx_steps": ctx_steps,
                     "default_ctx": default_ctx,
                     "default_kv_quant": str(override.get("default_kv_quant") or default_kv),
+                    "profiles": profiles,
+                    "default_profile": default_profile,
                     "sampling": sampling,
                     "thinking": meta.get("_thinking"),
                     "binary": binary,
@@ -1116,7 +1441,7 @@ def get_model_settings(model: dict[str, Any], state: dict[str, Any]) -> dict[str
     use_lora = bool(saved.get("use_lora", model["default_lora"])) if has_lora else False
     lora_path = ""
     if use_lora:
-        wanted = str(saved.get("lora_path") or "")
+        wanted = str(saved.get("lora_path") or model.get("default_lora_path") or "")
         valid_paths = [l["path"] for l in model["loras"]]
         lora_path = wanted if wanted in valid_paths else valid_paths[0]
 
@@ -1134,12 +1459,111 @@ def get_model_settings(model: dict[str, Any], state: dict[str, Any]) -> dict[str
     else:
         engram_path = ""
 
+    profiles = model.get("profiles") or []
+    valid_profile_ids = [p["id"] for p in profiles]
+    saved_profile = str(saved.get("profile") or "")
+    if saved_profile and saved_profile in valid_profile_ids:
+        profile = saved_profile
+    else:
+        default_prof = str(model.get("default_profile") or "")
+        profile = default_prof if default_prof in valid_profile_ids else (valid_profile_ids[0] if valid_profile_ids else "strict")
+
+    has_spec = bool(model.get("has_spec"))
+    use_spec = bool(saved.get("use_spec", model.get("default_spec", has_spec))) if has_spec else False
+
+    default_n_max = int(model.get("spec_n_max") or 0)
+    n_max_limit = max(default_n_max, int(model.get("spec_n_max_limit") or default_n_max))
+    if has_spec:
+        raw_n_max = saved.get("spec_n_max")
+        if isinstance(raw_n_max, int) and 1 <= raw_n_max <= max(1, n_max_limit):
+            spec_n_max = raw_n_max
+        else:
+            spec_n_max = default_n_max
+        default_spec_samp = str(model.get("spec_sampling") or "greedy")
+        raw_spec_samp = str(saved.get("spec_sampling") or "")
+        spec_sampling = raw_spec_samp if raw_spec_samp in ("greedy", "probabilistic") else default_spec_samp
+    else:
+        spec_n_max = 0
+        spec_sampling = ""
+
+    active_prof = next((p for p in profiles if p["id"] == profile), None)
+    samp_fallback = model.get("sampling") or {}
+    base_params: dict[str, Any] = {
+        "temp": float(active_prof["temp"]) if (active_prof and active_prof.get("temp") is not None) else float(samp_fallback.get("temp") if samp_fallback.get("temp") is not None else 1.0),
+        "top_p": float(active_prof["top_p"]) if (active_prof and active_prof.get("top_p") is not None) else float(samp_fallback.get("top_p") if samp_fallback.get("top_p") is not None else 0.95),
+        "top_k": int(active_prof["top_k"]) if (active_prof and active_prof.get("top_k") is not None) else int(samp_fallback.get("top_k") if samp_fallback.get("top_k") is not None else 40),
+        "min_p": float(active_prof["min_p"]) if (active_prof and active_prof.get("min_p") is not None) else float(samp_fallback.get("min_p") if samp_fallback.get("min_p") is not None else 0.0),
+        "presence_penalty": float(active_prof["presence_penalty"]) if (active_prof and active_prof.get("presence_penalty") is not None) else 0.0,
+    }
+
+    raw_po = saved.get("param_overrides")
+    param_overrides: dict[str, Any] = {}
+    if isinstance(raw_po, dict):
+        for pk in ("temp", "top_p", "top_k", "min_p", "presence_penalty"):
+            if pk in raw_po and raw_po[pk] is not None:
+                try:
+                    val: Any = int(round(float(raw_po[pk]))) if pk == "top_k" else round(float(raw_po[pk]), 4)
+                    if abs(float(val) - float(base_params[pk])) > 1e-5:
+                        param_overrides[pk] = val
+                except (TypeError, ValueError):
+                    pass
+
+    effective_params = dict(base_params)
+    effective_params.update(param_overrides)
+
+    spec_modified = has_spec and (spec_n_max != default_n_max or spec_sampling != str(model.get("spec_sampling") or "greedy"))
+    tuning_modified = bool(param_overrides) or spec_modified
+
+    sum_parts = [
+        f"temp {_fmt_num(effective_params['temp'])}",
+        f"top-p {_fmt_num(effective_params['top_p'])}",
+        f"top-k {int(effective_params['top_k'])}",
+        f"min-p {_fmt_num(effective_params['min_p'])}",
+    ]
+    if float(effective_params["presence_penalty"]) != 0.0:
+        sum_parts.append(f"pres {_fmt_num(effective_params['presence_penalty'])}")
+    if has_spec and use_spec:
+        samp_short = "prob" if spec_sampling == "probabilistic" else "greedy"
+        sum_parts.append(f"draft {spec_n_max} ({samp_short})")
+    params_summary = " · ".join(sum_parts)
+
     return {
         "ctx": ctx,
         "kv_quant": kv_quant,
         "use_lora": use_lora,
         "lora_path": lora_path,
+        "use_spec": use_spec,
+        "spec_n_max": spec_n_max,
+        "spec_sampling": spec_sampling,
         "engram_path": engram_path,
+        "profile": profile,
+        "param_overrides": param_overrides,
+        "effective_params": effective_params,
+        "tuning_modified": tuning_modified,
+        "params_summary": params_summary,
+    }
+
+
+def settings_compare_key(settings: dict[str, Any], model: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize settings dict to runtime-affecting fields so schema additions never trigger false config_dirty."""
+    m = model or {}
+    has_spec = bool(m.get("has_spec"))
+    default_spec = bool(m.get("default_spec", has_spec))
+    default_n_max = int(m.get("spec_n_max") or 0) if has_spec else 0
+    default_spec_samp = str(m.get("spec_sampling") or "greedy") if has_spec else ""
+    raw_po = settings.get("param_overrides")
+    norm_po = {str(k): raw_po[k] for k in sorted(raw_po) if raw_po[k] is not None} if isinstance(raw_po, dict) else {}
+    return {
+        "ctx": int(settings.get("ctx") or 0),
+        "kv_quant": str(settings.get("kv_quant") or "q8_0"),
+        "use_lora": bool(settings.get("use_lora", False)),
+        "lora_path": str(settings.get("lora_path") or ""),
+        "use_spec": bool(settings.get("use_spec", default_spec)) if has_spec else False,
+        "spec_n_max": int(settings.get("spec_n_max") or default_n_max) if has_spec else 0,
+        "spec_sampling": str(settings.get("spec_sampling") or default_spec_samp) if has_spec else "",
+        "engram_path": str(settings.get("engram_path") or ""),
+        "profile": str(settings.get("profile") or ""),
+        "param_overrides": norm_po,
     }
 
 
@@ -1172,6 +1596,7 @@ def compute_moe_offload_plan(
     vram: dict[str, Any],
     ram: dict[str, Any] | None = None,
     lora_bytes: int = 0,
+    use_spec: bool = True,
 ) -> dict[str, Any] | None:
     """For overflowing MoE models, compute exact -ncmoe, --moe-cache-mib, and --load-mode."""
     moe_layers: list[tuple[int, int]] = model.get("moe_layers") or []
@@ -1194,9 +1619,9 @@ def compute_moe_offload_plan(
 
     moe_total_gib = sum(b for _, b in moe_layers) / (1024**3)
     kv_gib = estimate_kv_gib(kv_arch, ctx, kv_quant)
-    draft_vram_gib = estimate_draft_vram_gib(model, ctx, kv_quant)
+    draft_vram_gib = estimate_draft_vram_gib(model, ctx, kv_quant) if use_spec else 0.0
     lora_gib = float(lora_bytes) / (1024**3) if lora_bytes > 0 else 0.0
-    n_nextn = int(kv_arch.get("nextn_layers") or 0)
+    n_nextn = int(kv_arch.get("nextn_layers") or 0) if use_spec else 0
     h_nextn_gib = 0.065 if n_nextn > 0 else 0.0
     rec_layers = int(kv_arch.get("recurrent_layers") or 0)
     recurrent_gib = (0.0025 * rec_layers + 0.01) if rec_layers > 0 else 0.0
@@ -1364,19 +1789,26 @@ def build_command(
     if mset.get("use_lora") and mset.get("lora_path") and not has_flag("--lora"):
         cmd.extend(["--lora", mset["lora_path"]])
 
-    if model.get("draft_path") and not has_flag("-md", "--model-draft"):
+    use_spec = bool(mset.get("use_spec", model.get("has_spec", False)))
+    eff_spec_n_max = int(mset.get("spec_n_max") or model.get("spec_n_max") or 2)
+    eff_spec_sampling = str(mset.get("spec_sampling") or model.get("spec_sampling") or "greedy")
+    if use_spec and model.get("draft_path") and not has_flag("-md", "--model-draft"):
         cmd.extend(["-md", model["draft_path"]])
         if not has_flag("-ctkd"):
             cmd.extend(["-ctkd", kv])
         if not has_flag("-ctvd"):
             cmd.extend(["-ctvd", kv])
         if not has_flag("--spec-type"):
-            spec_type = "draft-dspark" if model.get("draft_arch") == "dflash" else "draft-simple"
-            cmd.extend(["--spec-type", spec_type, "--spec-draft-n-max", "2"])
+            spec_type = str(model.get("spec_type") or ("draft-dspark" if model.get("draft_arch") == "dflash" else "draft-simple"))
+            cmd.extend(["--spec-type", spec_type, "--spec-draft-n-max", str(eff_spec_n_max)])
+        if not has_flag("--spec-draft-sampling"):
+            cmd.extend(["--spec-draft-sampling", eff_spec_sampling])
+        if model.get("draft_arch") == "dflash" and not has_flag("-ngld", "--spec-draft-ngl", "--n-gpu-layers-draft", "--gpu-layers-draft"):
+            cmd.extend(["-ngld", "99"])
         if bin_caps.get("draft_ubatch") and not has_flag("--spec-draft-n-ubatch"):
             cmd.extend(["--spec-draft-n-ubatch", str(DEFAULT_MTP_DRAFT_UBATCH)])
-    elif model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
-        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"])
+    elif use_spec and model["kv_arch"].get("nextn_layers", 0) > 0 and not has_flag("--spec-type"):
+        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(eff_spec_n_max), "--spec-draft-sampling", eff_spec_sampling])
         if not has_flag("-ctkd", "--spec-draft-type-k", "--cache-type-k-draft"):
             cmd.extend(["-ctkd", kv])
         if not has_flag("-ctvd", "--spec-draft-type-v", "--cache-type-v-draft"):
@@ -1394,7 +1826,7 @@ def build_command(
     moe_plan: dict[str, Any] | None = None
     manual_offload = has_flag("-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ot", "--override-tensor", "-fit", "--fit")
     if model.get("use_fit", True) and not manual_offload and vram is not None:
-        moe_plan = compute_moe_offload_plan(model, ctx, kv, vram, ram, lora_bytes=active_lora_bytes)
+        moe_plan = compute_moe_offload_plan(model, ctx, kv, vram, ram, lora_bytes=active_lora_bytes, use_spec=use_spec)
 
     if moe_plan is not None:
         if not has_flag("-fit", "--fit"):
@@ -1422,21 +1854,57 @@ def build_command(
             cmd.extend(["--fit", "on"])
             if not has_flag("-fitt", "--fit-target"):
                 # llama-server --fit cannot measure dflash/dspark draft contexts, so reserve extra headroom
-                fit_target_mib = 768 if model.get("draft_path") else 1024
-                if model.get("draft_path") and not has_flag("-md", "--model-draft"):
+                has_active_draft = use_spec and bool(model.get("draft_path")) and not has_flag("-md", "--model-draft")
+                fit_target_mib = 768 if has_active_draft else 1024
+                if has_active_draft:
                     fit_target_mib += int(round(estimate_draft_vram_gib(model, ctx, kv) * 1024))
                 cmd.extend(["--fit-target", str(fit_target_mib)])
 
-    # Apply GGUF-embedded sampling defaults if not overridden
-    samp = model.get("sampling") or {}
-    if samp.get("temp") is not None and not has_flag("--temp"):
-        cmd.extend(["--temp", f"{float(samp['temp']):g}"])
-    if samp.get("top_p") is not None and not has_flag("--top-p"):
-        cmd.extend(["--top-p", f"{float(samp['top_p']):.4g}"])
-    if samp.get("top_k") is not None and not has_flag("--top-k"):
-        cmd.extend(["--top-k", str(int(samp["top_k"]))])
-    if samp.get("min_p") is not None and not has_flag("--min-p"):
-        cmd.extend(["--min-p", f"{float(samp['min_p']):g}"])
+    # Apply active sampling profile + any per-model param_overrides unless overridden in extra_args
+    profiles = model.get("profiles") or []
+    active_prof = next((p for p in profiles if p["id"] == mset.get("profile")), None)
+    po = mset.get("param_overrides") if isinstance(mset.get("param_overrides"), dict) else {}
+    if active_prof is not None:
+        eff_temp = po.get("temp") if "temp" in po else active_prof.get("temp")
+        eff_top_p = po.get("top_p") if "top_p" in po else active_prof.get("top_p")
+        eff_top_k = po.get("top_k") if "top_k" in po else active_prof.get("top_k")
+        eff_min_p = po.get("min_p") if "min_p" in po else active_prof.get("min_p")
+        eff_pres = po.get("presence_penalty") if "presence_penalty" in po else active_prof.get("presence_penalty")
+        if eff_temp is not None and not has_flag("--temp", "--temperature"):
+            cmd.extend(["--temp", _fmt_num(eff_temp)])
+        if eff_top_p is not None and not has_flag("--top-p"):
+            cmd.extend(["--top-p", _fmt_num(eff_top_p)])
+        if eff_top_k is not None and not has_flag("--top-k"):
+            cmd.extend(["--top-k", str(int(eff_top_k))])
+        if eff_min_p is not None and not has_flag("--min-p"):
+            cmd.extend(["--min-p", _fmt_num(eff_min_p)])
+        if eff_pres is not None and not has_flag("--presence-penalty"):
+            if float(eff_pres) != 0.0:
+                cmd.extend(["--presence-penalty", _fmt_num(eff_pres)])
+        if active_prof.get("repeat_penalty") is not None and not has_flag("--repeat-penalty"):
+            if float(active_prof["repeat_penalty"]) != 1.0:
+                cmd.extend(["--repeat-penalty", _fmt_num(active_prof["repeat_penalty"])])
+        if active_prof.get("disable_thinking") and not has_flag("-rea", "--reasoning"):
+            cmd.extend(["--reasoning", "off"])
+        for tok in active_prof.get("extra_args") or []:
+            cmd.append(expand_path(str(tok)))
+    else:
+        samp = model.get("sampling") or {}
+        eff_temp = po.get("temp") if "temp" in po else samp.get("temp")
+        eff_top_p = po.get("top_p") if "top_p" in po else samp.get("top_p")
+        eff_top_k = po.get("top_k") if "top_k" in po else samp.get("top_k")
+        eff_min_p = po.get("min_p") if "min_p" in po else samp.get("min_p")
+        eff_pres = po.get("presence_penalty")
+        if eff_temp is not None and not has_flag("--temp", "--temperature"):
+            cmd.extend(["--temp", f"{float(eff_temp):g}"])
+        if eff_top_p is not None and not has_flag("--top-p"):
+            cmd.extend(["--top-p", f"{float(eff_top_p):.4g}"])
+        if eff_top_k is not None and not has_flag("--top-k"):
+            cmd.extend(["--top-k", str(int(eff_top_k))])
+        if eff_min_p is not None and not has_flag("--min-p"):
+            cmd.extend(["--min-p", f"{float(eff_min_p):g}"])
+        if eff_pres is not None and float(eff_pres) != 0.0 and not has_flag("--presence-penalty"):
+            cmd.extend(["--presence-penalty", _fmt_num(eff_pres)])
 
     cmd.extend(extra)
 
@@ -1780,7 +2248,20 @@ def serialize_models(models: list[dict[str, Any]], state: dict[str, Any]) -> lis
                 "available": m["available"],
                 "missing": m["missing"],
                 "loras": m["loras"],
+                "has_spec": m.get("has_spec", False),
+                "spec_kind": m.get("spec_kind", ""),
+                "spec_label": m.get("spec_label", ""),
+                "spec_detail": m.get("spec_detail", ""),
+                "spec_n_max": m.get("spec_n_max", 0),
+                "spec_n_max_limit": m.get("spec_n_max_limit", 0),
+                "spec_sampling": m.get("spec_sampling", ""),
+                "default_spec": m.get("default_spec", False),
                 "engrams": m["engrams"],
+                "profiles": [
+                    {"id": p["id"], "label": p["label"], "summary": p["summary"]}
+                    for p in (m.get("profiles") or [])
+                ],
+                "default_profile": m.get("default_profile", "strict"),
                 "ctx_steps": m["ctx_steps"],
                 "default_ctx": m["default_ctx"],
                 "kv_arch": kv,
@@ -1973,7 +2454,7 @@ def compute_status() -> dict[str, Any]:
 
     config_dirty = False
     if managed and state_str in ("ready", "loading", "prefilling", "generating"):
-        if running_model_id != selected_id or running_settings != selected_settings:
+        if running_model_id != selected_id or settings_compare_key(running_settings, active_model_obj) != settings_compare_key(selected_settings, selected_model):
             config_dirty = True
 
     active_ctx = (
@@ -2023,12 +2504,23 @@ def compute_status() -> dict[str, Any]:
 
     live_gen_tokens = max(int(journal["live_gen_tokens"] or 0), int(slot_info["n_decoded"] or 0))
 
+    global_profiles = resolve_global_profiles(cfg)
+    global_prof_ids = [p["id"] for p in global_profiles]
+    default_profile_id = str(cfg.get("default_profile") or "strict")
+    if default_profile_id not in global_prof_ids and global_prof_ids:
+        default_profile_id = global_prof_ids[0]
+
     return {
         "state": state_str,
         "stage": stage,
         "managed": managed,
         "external": external,
         "config_dirty": config_dirty,
+        "default_profile": default_profile_id,
+        "global_profiles": [
+            {"id": p["id"], "label": p["label"], "summary": p["summary"]}
+            for p in global_profiles
+        ],
         "endpoint": f"{base_url}/v1",
         "base_url": base_url,
         "host": host,
@@ -2048,7 +2540,9 @@ def compute_status() -> dict[str, Any]:
             "kv_quant": selected_settings.get("kv_quant", "q8_0"),
             "use_lora": selected_settings.get("use_lora", False),
             "lora_path": selected_settings.get("lora_path", ""),
+            "use_spec": selected_settings.get("use_spec", False),
             "engram_path": selected_settings.get("engram_path", ""),
+            "profile": selected_settings.get("profile", default_profile_id),
         },
         "running": {
             "model_id": running_model_id if managed else (active_model_obj["id"] if active_model_obj else ""),
@@ -2059,6 +2553,10 @@ def compute_status() -> dict[str, Any]:
             "ctx": int(ctx_total) if ctx_total else 0,
             "ctx_short": run_ctx_short,
             "kv_quant": running_settings.get("kv_quant", "") if managed else "",
+            "use_lora": bool(running_settings.get("use_lora", False)) if managed else False,
+            "lora_path": str(running_settings.get("lora_path") or "") if managed else "",
+            "use_spec": bool(running_settings.get("use_spec", active_model_obj.get("default_spec", False) if active_model_obj else False)) if managed else False,
+            "profile": running_settings.get("profile", "") if managed else "",
         },
         "telemetry": {
             "vram": vram,
@@ -2259,12 +2757,18 @@ def sync_pi_models(
                 parts.append(str(m["quant"]))
             parts.append(format_ctx_short(int(mset["ctx"])))
             if mset.get("use_lora"):
-                parts.append("LoRA")
+                lora_path = str(mset.get("lora_path") or "")
+                active_l = next((l for l in (m.get("loras") or []) if l["path"] == lora_path), None) if lora_path else None
+                lora_label = str(active_l.get("label") or "") if active_l else (Path(lora_path).stem if lora_path else "")
+                parts.append(f"LoRA: {lora_label}" if lora_label else "LoRA")
             engrams = m.get("engrams") or []
             if engrams:
                 active_e = next((e for e in engrams if e["path"] == mset.get("engram_path", "")), engrams[0])
                 if active_e and active_e.get("quant"):
                     parts.append(str(active_e["quant"]))
+            active_p = next((p for p in (m.get("profiles") or []) if p["id"] == mset.get("profile")), None)
+            if active_p and active_p.get("label"):
+                parts.append(str(active_p["label"]))
             return f"{m['name']} ({', '.join(parts)})" if parts else str(m["name"])
 
         changed = False
@@ -2285,7 +2789,11 @@ def sync_pi_models(
             mset = get_model_settings(rep, state)
             entry = existing_entries[idx]
             ctx = int(mset["ctx"])
-            is_reasoning = bool((rep.get("thinking") or {}).get("reasoning")) or bool(entry.get("reasoning"))
+            active_prof = next((p for p in (rep.get("profiles") or []) if p["id"] == mset.get("profile")), None)
+            prof_disables_thinking = bool(active_prof and active_prof.get("disable_thinking"))
+            is_reasoning = (not prof_disables_thinking) and (
+                bool((rep.get("thinking") or {}).get("reasoning")) or bool(entry.get("reasoning"))
+            )
             max_toks = compute_pi_max_tokens(ctx, is_reasoning)
             new_name = format_display_name(rep, mset)
             new_input = ["text", "image"] if rep.get("mmproj_path") else ["text"]
@@ -2304,24 +2812,46 @@ def sync_pi_models(
                 changed = True
 
             entry_compat = entry.get("compat") if isinstance(entry.get("compat"), dict) else {}
-            has_custom_thinking = (
-                "thinkingFormat" in entry_compat
-                or "supportsReasoningEffort" in entry_compat
-                or "thinkingLevelMap" in entry
-            )
-            if not has_custom_thinking and isinstance(rep.get("thinking"), dict):
-                reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
-                if entry.get("reasoning") != reasoning:
-                    entry["reasoning"] = reasoning
+            if prof_disables_thinking:
+                if entry.get("reasoning") is not False:
+                    entry["reasoning"] = False
                     changed = True
-                if level_map is not None:
-                    entry["thinkingLevelMap"] = level_map
+                if "thinkingLevelMap" in entry:
+                    del entry["thinkingLevelMap"]
                     changed = True
-                merged_compat = dict(entry_compat)
-                merged_compat.update(inferred_compat)
-                if merged_compat != entry_compat:
-                    entry["compat"] = merged_compat
+                cleaned_compat = {
+                    k: v
+                    for k, v in entry_compat.items()
+                    if k not in ("thinkingFormat", "chatTemplateKwargs")
+                }
+                cleaned_compat["supportsReasoningEffort"] = False
+                if cleaned_compat != entry_compat:
+                    entry["compat"] = cleaned_compat
                     changed = True
+            else:
+                has_custom_thinking = (
+                    "thinkingFormat" in entry_compat
+                    or "supportsReasoningEffort" in entry_compat
+                    or "thinkingLevelMap" in entry
+                )
+                needs_restore = (
+                    isinstance(rep.get("thinking"), dict)
+                    and bool(rep["thinking"].get("reasoning"))
+                    and entry.get("reasoning") is False
+                )
+                if (not has_custom_thinking or needs_restore) and isinstance(rep.get("thinking"), dict):
+                    reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
+                    if entry.get("reasoning") != reasoning:
+                        entry["reasoning"] = reasoning
+                        changed = True
+                    if level_map is not None and entry.get("thinkingLevelMap") != level_map:
+                        entry["thinkingLevelMap"] = level_map
+                        changed = True
+                    merged_compat = dict(entry_compat)
+                    merged_compat.update(inferred_compat)
+                    if merged_compat != entry_compat:
+                        entry["compat"] = merged_compat
+                        changed = True
 
             if rep["id"] == selected_id:
                 active_pi_model_id = str(entry.get("id") or "")
@@ -2330,7 +2860,16 @@ def sync_pi_models(
             rep = pick_rep(group)
             mset = get_model_settings(rep, state)
             ctx = int(mset["ctx"])
-            reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
+            active_prof = next((p for p in (rep.get("profiles") or []) if p["id"] == mset.get("profile")), None)
+            prof_disables_thinking = bool(active_prof and active_prof.get("disable_thinking"))
+            if prof_disables_thinking:
+                reasoning, level_map, inferred_compat = (
+                    False,
+                    None,
+                    {"supportsStore": False, "maxTokensField": "max_tokens", "supportsReasoningEffort": False},
+                )
+            else:
+                reasoning, level_map, inferred_compat = infer_pi_thinking_config(rep.get("thinking"))
             max_toks = compute_pi_max_tokens(ctx, reasoning)
             new_entry: dict[str, Any] = {
                 "id": fam,
@@ -2371,8 +2910,14 @@ def apply_selection(
     model_id: str | None,
     ctx: int | None,
     kv_quant: str | None,
-    use_lora: bool | None,
+    lora: str | bool | None,
     engram: str | None = None,
+    profile: str | None = None,
+    use_spec: bool | None = None,
+    spec_n_max: int | None = None,
+    spec_sampling: str | None = None,
+    param_updates: dict[str, Any] | None = None,
+    reset_tuning: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     cfg = load_config()
     vram = get_vram_info()
@@ -2386,6 +2931,12 @@ def apply_selection(
     model = models_by_id[target_id]
     state["selected_model"] = target_id
 
+    raw_saved = state.get("model_settings", {}).get(target_id)
+    prev_explicit_profile = str(raw_saved.get("profile") or "") if isinstance(raw_saved, dict) else ""
+    valid_lora_paths = [lr["path"] for lr in model["loras"]]
+    raw_prev_lora = str(raw_saved.get("lora_path") or "") if isinstance(raw_saved, dict) else ""
+    remembered_lora_path = raw_prev_lora if raw_prev_lora in valid_lora_paths else ""
+
     cur = get_model_settings(model, state)
     if ctx is not None:
         cur["ctx"] = max(1024, min(int(ctx), int(model["kv_arch"]["n_ctx_train"])))
@@ -2393,10 +2944,34 @@ def apply_selection(
         if kv_quant not in KV_BYTES_PER_ELEM:
             raise SystemExit(f"Unsupported kv_quant '{kv_quant}' (use f16|q8_0|q4_0)")
         cur["kv_quant"] = kv_quant
-    if use_lora is not None:
-        cur["use_lora"] = bool(use_lora) and len(model["loras"]) > 0
-        if cur["use_lora"] and not cur["lora_path"] and model["loras"]:
-            cur["lora_path"] = model["loras"][0]["path"]
+    if lora is not None:
+        if isinstance(lora, bool):
+            req_lora = "on" if lora else "off"
+        else:
+            req_lora = str(lora).strip()
+        req_low = req_lora.lower()
+        if req_low in ("", "0", "false", "off", "no", "none"):
+            cur["use_lora"] = False
+            cur["lora_path"] = remembered_lora_path
+        elif req_low in ("1", "true", "on", "yes"):
+            cur["use_lora"] = len(model["loras"]) > 0
+            if cur["use_lora"]:
+                default_lp = str(model.get("default_lora_path") or "")
+                cur["lora_path"] = (
+                    remembered_lora_path
+                    or (default_lp if default_lp in valid_lora_paths else "")
+                    or valid_lora_paths[0]
+                )
+            else:
+                cur["lora_path"] = ""
+        else:
+            matched_lora = resolve_lora_choice(model["loras"], req_lora, target_id)
+            cur["use_lora"] = True
+            cur["lora_path"] = matched_lora["path"]
+    elif not cur["use_lora"] and remembered_lora_path:
+        cur["lora_path"] = remembered_lora_path
+    if use_spec is not None:
+        cur["use_spec"] = bool(use_spec) and bool(model.get("has_spec"))
     if engram is not None:
         engrams = model.get("engrams") or []
         req = engram.strip()
@@ -2422,10 +2997,119 @@ def apply_selection(
                 raise SystemExit(f"Unknown engram '{req}' for '{target_id}' (available: {avail})")
             cur["engram_path"] = matched["path"]
 
-    state["model_settings"][target_id] = cur
+    saved_entry: dict[str, Any] = {
+        "ctx": cur["ctx"],
+        "kv_quant": cur["kv_quant"],
+        "use_lora": cur["use_lora"],
+        "lora_path": cur["lora_path"],
+        "use_spec": cur["use_spec"],
+        "engram_path": cur["engram_path"],
+    }
+
+    profile_changed = False
+    if profile is not None:
+        req_p = profile.strip()
+        if req_p.lower() in ("", "default"):
+            profile_changed = True
+        else:
+            valid_pids = [p["id"] for p in (model.get("profiles") or [])]
+            matched_p = next(
+                (
+                    p["id"]
+                    for p in (model.get("profiles") or [])
+                    if p["id"].lower() == req_p.lower() or p["label"].lower() == req_p.lower()
+                ),
+                None,
+            )
+            if matched_p is None:
+                raise SystemExit(f"Unknown profile '{req_p}' for '{target_id}' (available: {', '.join(valid_pids)})")
+            saved_entry["profile"] = matched_p
+            profile_changed = True
+    elif prev_explicit_profile:
+        saved_entry["profile"] = prev_explicit_profile
+
+    # Resolve sampling param overrides (switching profile or --reset-tuning clears previous sampling overrides)
+    next_po: dict[str, Any] = {} if (reset_tuning or profile_changed) else dict(cur.get("param_overrides") or {})
+    if param_updates:
+        for pk, pv in param_updates.items():
+            if pv is None:
+                continue
+            if pk == "top_k":
+                next_po[pk] = max(0, min(1000, int(round(float(pv)))))
+            elif pk == "temp":
+                next_po[pk] = round(max(0.0, min(3.0, float(pv))), 4)
+            elif pk in ("top_p", "min_p"):
+                next_po[pk] = round(max(0.0, min(1.0, float(pv))), 4)
+            elif pk == "presence_penalty":
+                next_po[pk] = round(max(0.0, min(2.0, float(pv))), 4)
+
+    # Prune overrides matching the resolved profile's defaults
+    temp_state = {"model_settings": {target_id: saved_entry}}
+    base_eff = get_model_settings(model, temp_state)["effective_params"]
+    cleaned_po = {
+        pk: pv
+        for pk, pv in next_po.items()
+        if pk in base_eff and abs(float(pv) - float(base_eff[pk])) > 1e-5
+    }
+    if cleaned_po:
+        saved_entry["param_overrides"] = cleaned_po
+
+    # Speculative tuning overrides
+    if model.get("has_spec"):
+        default_n_max = int(model.get("spec_n_max") or 2)
+        n_max_limit = max(default_n_max, int(model.get("spec_n_max_limit") or default_n_max))
+        default_spec_samp = str(model.get("spec_sampling") or "greedy")
+
+        next_n_max = default_n_max if reset_tuning else int(cur.get("spec_n_max") or default_n_max)
+        if spec_n_max is not None:
+            next_n_max = max(1, min(n_max_limit, int(spec_n_max)))
+        if next_n_max != default_n_max:
+            saved_entry["spec_n_max"] = next_n_max
+
+        next_spec_samp = default_spec_samp if reset_tuning else str(cur.get("spec_sampling") or default_spec_samp)
+        if spec_sampling is not None:
+            req_s = spec_sampling.strip().lower()
+            if req_s not in ("greedy", "probabilistic"):
+                raise SystemExit(f"Unsupported spec_sampling '{spec_sampling}' (use greedy|probabilistic)")
+            next_spec_samp = req_s
+        if next_spec_samp != default_spec_samp:
+            saved_entry["spec_sampling"] = next_spec_samp
+
+    state["model_settings"][target_id] = saved_entry
     write_json_atomic(STATE_FILE, state)
     sync_pi_models(cfg, models, state, active_model_id=target_id)
     return cfg, model, state
+
+
+def cmd_default_profile(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    global_profiles = resolve_global_profiles(cfg)
+    req = args.profile.strip()
+    matched = next(
+        (
+            p["id"]
+            for p in global_profiles
+            if p["id"].lower() == req.lower() or p["label"].lower() == req.lower()
+        ),
+        None,
+    )
+    if matched is None:
+        avail = ", ".join(p["id"] for p in global_profiles)
+        print(f"Unknown profile '{req}' (available: {avail})", file=sys.stderr)
+        return 1
+
+    raw_cfg = read_json(CONFIG_FILE, {})
+    if not isinstance(raw_cfg, dict):
+        raw_cfg = {}
+    raw_cfg["default_profile"] = matched
+    write_json_atomic(CONFIG_FILE, raw_cfg)
+
+    cfg = load_config()
+    vram = get_vram_info()
+    models = discover_models(cfg, vram["total_gib"])
+    state = load_state(models)
+    sync_pi_models(cfg, models, state)
+    return 0
 
 
 def stop_external_servers(port: int, exclude_pids: set[int] | None = None) -> None:
@@ -2492,8 +3176,24 @@ def cmd_finish_switch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _extract_param_updates(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "temp": getattr(args, "temp", None),
+        "top_p": getattr(args, "top_p", None),
+        "top_k": getattr(args, "top_k", None),
+        "min_p": getattr(args, "min_p", None),
+        "presence_penalty": getattr(args, "presence_penalty", None),
+    }
+
+
 def cmd_start(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
+    _cfg, model, _state = apply_selection(
+        args.model, args.ctx, args.kv, args.lora, args.engram, args.profile, args.spec,
+        spec_n_max=getattr(args, "spec_n_max", None),
+        spec_sampling=getattr(args, "spec_sampling", None),
+        param_updates=_extract_param_updates(args),
+        reset_tuning=bool(getattr(args, "reset_tuning", False)),
+    )
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -2528,7 +3228,13 @@ def cmd_stop(_args: argparse.Namespace) -> int:
 
 
 def cmd_switch(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
+    _cfg, model, _state = apply_selection(
+        args.model, args.ctx, args.kv, args.lora, args.engram, args.profile, args.spec,
+        spec_n_max=getattr(args, "spec_n_max", None),
+        spec_sampling=getattr(args, "spec_sampling", None),
+        param_updates=_extract_param_updates(args),
+        reset_tuning=bool(getattr(args, "reset_tuning", False)),
+    )
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -2537,7 +3243,13 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
-    _cfg, model, _state = apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
+    _cfg, model, _state = apply_selection(
+        args.model, args.ctx, args.kv, args.lora, args.engram, args.profile, args.spec,
+        spec_n_max=getattr(args, "spec_n_max", None),
+        spec_sampling=getattr(args, "spec_sampling", None),
+        param_updates=_extract_param_updates(args),
+        reset_tuning=bool(getattr(args, "reset_tuning", False)),
+    )
     if not model["available"]:
         print(f"Model '{model['id']}' missing: {', '.join(model['missing'])}", file=sys.stderr)
         return 1
@@ -2546,14 +3258,20 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
 
 def cmd_select(args: argparse.Namespace) -> int:
-    apply_selection(args.model, args.ctx, args.kv, args.lora, args.engram)
+    apply_selection(
+        args.model, args.ctx, args.kv, args.lora, args.engram, args.profile, args.spec,
+        spec_n_max=getattr(args, "spec_n_max", None),
+        spec_sampling=getattr(args, "spec_sampling", None),
+        param_updates=_extract_param_updates(args),
+        reset_tuning=bool(getattr(args, "reset_tuning", False)),
+    )
     return 0
 
 
 def cmd_toggle(_args: argparse.Namespace) -> int:
     st = compute_status()
     if st["state"] in ("off", "failed", "stopping"):
-        return cmd_start(argparse.Namespace(model=None, ctx=None, kv=None, lora=None, engram=None))
+        return cmd_start(argparse.Namespace(model=None, ctx=None, kv=None, lora=None, engram=None, profile=None, spec=None))
     return cmd_stop(argparse.Namespace())
 
 
@@ -2595,6 +3313,10 @@ def cmd_serve(_args: argparse.Namespace) -> int:
     )
 
     tags = [f"ctx={format_ctx_short(mset['ctx'])}", f"kv={mset['kv_quant']}"]
+    if mset.get("profile"):
+        tags.append(f"profile={mset['profile']}")
+    if model.get("has_spec"):
+        tags.append(f"spec={model['spec_label']}" if mset.get("use_spec") else "spec=off")
     if moe_plan:
         tags.append(f"ncmoe={moe_plan['ncmoe']}")
         if int(moe_plan.get("moe_cache_mib") or 0) > 0:
@@ -2603,6 +3325,9 @@ def cmd_serve(_args: argparse.Namespace) -> int:
     if mset.get("engram_path"):
         engram_match = next((e for e in model.get("engrams", []) if e["path"] == mset["engram_path"]), None)
         tags.append(f"engram={engram_match['quant'] if engram_match else Path(mset['engram_path']).name}")
+    if mset.get("use_lora") and mset.get("lora_path"):
+        lora_match = next((l for l in model.get("loras", []) if l["path"] == mset["lora_path"]), None)
+        tags.append(f"lora={lora_match['label'] if lora_match else Path(mset['lora_path']).stem}")
     print(
         f"local-llm-ctl: launching {model['name']} ({model['quant']}) "
         f"[{', '.join(tags)}] on http://{model['host']}:{model['port']}",
@@ -2630,6 +3355,11 @@ def cmd_list(args: argparse.Namespace) -> int:
         if m.get("engrams"):
             active_e = next((e for e in m["engrams"] if e["path"] == s.get("engram_path", "")), m["engrams"][0])
             extra = f", engram={active_e['quant']}"
+        if s.get("profile"):
+            extra += f", profile={s['profile']}"
+        if s.get("use_lora") and s.get("lora_path"):
+            active_l = next((l for l in m.get("loras", []) if l["path"] == s["lora_path"]), None)
+            extra += f", lora={active_l['label'] if active_l else Path(s['lora_path']).stem}"
         print(
             f"{mark} {m['id']} — {m['name']} ({m['quant']}) · {m['disk_gib']} GiB · {m['architecture']}"
             f" | ctx={format_ctx_short(s['ctx'])} ({s['kv_quant']}, ~{m['kv_est_gib']:.2f} GiB KV, {kb_tok:.1f} KiB/tok{extra})"
@@ -2670,14 +3400,26 @@ def main() -> int:
             p.add_argument("model", nargs="?", default=None, help="Optional model id")
         p.add_argument("--ctx", type=int, default=None, help="Context length in tokens")
         p.add_argument("--kv", default=None, help="KV cache quant (q8_0|q4_0|f16)")
-        p.add_argument("--lora", type=parse_bool_arg, default=None, help="Enable/disable companion LoRA (on|off)")
+        p.add_argument("--lora", default=None, help="Companion LoRA adapter (on|off|name|path)")
+        p.add_argument("--spec", type=parse_bool_arg, default=None, help="Enable/disable speculative decoding (DFlash/DSpark/MTP) (on|off)")
+        p.add_argument("--spec-n-max", dest="spec_n_max", type=int, default=None, help="Override speculative draft tokens per step")
+        p.add_argument("--spec-sampling", dest="spec_sampling", default=None, help="Speculative draft sampling (greedy|probabilistic)")
         p.add_argument("--engram", default=None, help="Engram/PLE table (bundled|quant|path)")
+        p.add_argument("--profile", default=None, help="Sampling profile (strict|official|balanced|no_think|default)")
+        p.add_argument("--temp", type=float, default=None, help="Override sampling temperature")
+        p.add_argument("--top-p", dest="top_p", type=float, default=None, help="Override sampling top-p")
+        p.add_argument("--top-k", dest="top_k", type=int, default=None, help="Override sampling top-k")
+        p.add_argument("--min-p", dest="min_p", type=float, default=None, help="Override sampling min-p")
+        p.add_argument("--presence-penalty", dest="presence_penalty", type=float, default=None, help="Override sampling presence penalty")
+        p.add_argument("--reset-tuning", dest="reset_tuning", action="store_true", help="Reset per-model sampling and speculative overrides")
 
     add_target_args(sub.add_parser("start", help="Start selected or specified model"))
     sub.add_parser("stop", help="Stop running server")
     add_target_args(sub.add_parser("restart", help="Restart with current or updated settings"))
     add_target_args(sub.add_parser("switch", help="Switch to another model"), required_model=True)
-    add_target_args(sub.add_parser("select", help="Select model/context/kv/lora without restarting"))
+    add_target_args(sub.add_parser("select", help="Select model/context/kv/lora/profile without restarting"))
+    p_def_prof = sub.add_parser("default-profile", help="Set global default sampling profile")
+    p_def_prof.add_argument("profile", help="Profile id (e.g. strict, official, balanced, no_think)")
     sub.add_parser("toggle", help="Toggle server on/off")
     sub.add_parser("serve", help="Exec llama-server (used by systemd)")
 
@@ -2707,6 +3449,8 @@ def main() -> int:
         return cmd_switch(args)
     if args.cmd == "select":
         return cmd_select(args)
+    if args.cmd == "default-profile":
+        return cmd_default_profile(args)
     if args.cmd == "toggle":
         return cmd_toggle(args)
     if args.cmd == "serve":

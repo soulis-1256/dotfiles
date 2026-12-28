@@ -13,13 +13,30 @@ Column {
 
     property var daemon: null
     property bool logsExpanded: false
+    property bool tuningExpanded: false
     property int localCtxIndex: 0
+    property int localTempStep: 20
+    property int localTopPStep: 19
+    property int localTopK: 40
+    property int localMinPStep: 0
+    property int localPresStep: 0
+    property int localSpecNMax: 2
+    property string _syncedTuningSig: ""
     property string _syncedModelId: ""
     property int _syncedCtx: -1
     property int _pendingCtx: -1
     property var engramOptions: []
     property var engramOptionValues: []
     property string _syncedEngramSig: ""
+    property var loraOptions: []
+    property var loraOptionValues: []
+    property string _syncedLoraSig: ""
+    property var profileOptions: []
+    property var profileOptionValues: []
+    property string _syncedProfileSig: ""
+    property var defaultProfileOptions: []
+    property var defaultProfileOptionValues: []
+    property string _syncedDefaultProfileSig: ""
 
     readonly property string state: daemon?.serverState ?? "off"
     readonly property var tel: daemon?.telemetry ?? ({})
@@ -60,6 +77,110 @@ Column {
         return list.length > 0 ? list[0] : null;
     }
 
+    readonly property var modelLoras: selModel?.loras ?? []
+    readonly property bool activeUseLora: selModel?.settings?.use_lora ?? false
+    readonly property string activeLoraPath: activeUseLora ? (selModel?.settings?.lora_path ?? "") : ""
+    readonly property string loraSig: {
+        const list = modelLoras;
+        if (!list || list.length === 0)
+            return "";
+        return list.map(l => (l.path || "") + "=" + (l.label || l.name || "")).join("|");
+    }
+    readonly property var activeLoraObj: {
+        const list = modelLoras;
+        if (activeLoraPath) {
+            for (let i = 0; i < list.length; i++) {
+                if ((list[i].path || "") === activeLoraPath)
+                    return list[i];
+            }
+        }
+        return list.length > 0 ? list[0] : null;
+    }
+
+    readonly property var modelProfiles: selModel?.profiles ?? []
+    readonly property string activeProfileId: selModel?.settings?.profile ?? selModel?.default_profile ?? "strict"
+    readonly property string profileSig: {
+        const list = modelProfiles;
+        if (!list || list.length === 0)
+            return "";
+        return list.map(p => (p.id || "") + "=" + (p.label || "")).join("|");
+    }
+    readonly property var activeProfileObj: {
+        const list = modelProfiles;
+        for (let i = 0; i < list.length; i++) {
+            if ((list[i].id || "") === activeProfileId)
+                return list[i];
+        }
+        return list.length > 0 ? list[0] : null;
+    }
+
+    readonly property var globalProfiles: daemon?.globalProfiles ?? []
+    readonly property string activeDefaultProfileId: daemon?.defaultProfile ?? "strict"
+    readonly property string defaultProfileSig: {
+        const list = globalProfiles;
+        if (!list || list.length === 0)
+            return "";
+        return list.map(p => (p.id || "") + "=" + (p.label || "")).join("|");
+    }
+
+    readonly property var effParams: selModel?.settings?.effective_params ?? ({})
+    readonly property bool tuningModified: selModel?.settings?.tuning_modified ?? false
+    readonly property bool specActive: (selModel?.has_spec ?? false) && (selModel?.settings?.use_spec ?? false)
+    readonly property int specNMaxLimit: Math.max(1, selModel?.spec_n_max_limit ?? 4)
+    readonly property string activeSpecSampling: selModel?.settings?.spec_sampling || selModel?.spec_sampling || "greedy"
+    readonly property string tuningSig: {
+        const ep = effParams;
+        const s = selModel?.settings;
+        return [
+            selModelId,
+            s?.profile ?? "",
+            ep?.temp ?? 1.0,
+            ep?.top_p ?? 0.95,
+            ep?.top_k ?? 40,
+            ep?.min_p ?? 0.0,
+            ep?.presence_penalty ?? 0.0,
+            s?.spec_n_max ?? 2,
+            s?.spec_sampling ?? ""
+        ].join("|");
+    }
+
+    function _syncTuningFromBackend() {
+        if (!selModelId || tuningSig === _syncedTuningSig)
+            return;
+        _syncedTuningSig = tuningSig;
+        const ep = effParams;
+        if (!tempSlider.isDragging)
+            localTempStep = Math.max(0, Math.min(30, Math.round(Number(ep?.temp ?? 1.0) * 20)));
+        if (!topPSlider.isDragging)
+            localTopPStep = Math.max(2, Math.min(20, Math.round(Number(ep?.top_p ?? 0.95) * 20)));
+        if (!topKSlider.isDragging)
+            localTopK = Math.max(0, Math.min(100, Math.round(Number(ep?.top_k ?? 40))));
+        if (!minPSlider.isDragging)
+            localMinPStep = Math.max(0, Math.min(25, Math.round(Number(ep?.min_p ?? 0.0) * 100)));
+        if (!presSlider.isDragging)
+            localPresStep = Math.max(0, Math.min(20, Math.round(Number(ep?.presence_penalty ?? 0.0) * 10)));
+        if (!specNMaxSlider.isDragging)
+            localSpecNMax = Math.max(1, Math.min(specNMaxLimit, Math.round(Number(selModel?.settings?.spec_n_max ?? selModel?.spec_n_max ?? 2))));
+    }
+
+    function _syncProfileOptions() {
+        if (profileSig === _syncedProfileSig)
+            return;
+        _syncedProfileSig = profileSig;
+        const list = modelProfiles;
+        profileOptions = list.map(p => p.label || p.id || "");
+        profileOptionValues = list.map(p => p.id || "");
+    }
+
+    function _syncDefaultProfileOptions() {
+        if (defaultProfileSig === _syncedDefaultProfileSig)
+            return;
+        _syncedDefaultProfileSig = defaultProfileSig;
+        const list = globalProfiles;
+        defaultProfileOptions = list.map(p => p.label || p.id || "");
+        defaultProfileOptionValues = list.map(p => p.id || "");
+    }
+
     function _syncEngramOptions() {
         if (engramSig === _syncedEngramSig)
             return;
@@ -67,6 +188,29 @@ Column {
         const list = modelEngrams;
         engramOptions = list.map(e => e.label || e.quant || "Bundled");
         engramOptionValues = list.map(e => e.path || "bundled");
+    }
+
+    function _syncLoraOptions() {
+        if (loraSig === _syncedLoraSig)
+            return;
+        _syncedLoraSig = loraSig;
+        const list = modelLoras;
+        loraOptions = ["Off"].concat(list.map(l => l.label || l.name || "LoRA"));
+        loraOptionValues = ["off"].concat(list.map(l => l.path || ""));
+    }
+
+    function formatLoraDesc(loraObj) {
+        if (!loraObj)
+            return "";
+        const name = loraObj.name || "";
+        const mib = (loraObj.size_mib !== null && loraObj.size_mib !== undefined)
+            ? Number(loraObj.size_mib)
+            : ((loraObj.bytes || 0) / 1048576.0);
+        if (mib >= 1024)
+            return name + " · " + (mib / 1024.0).toFixed(1) + " GiB";
+        if (mib > 0)
+            return name + " · " + Math.round(mib) + " MiB";
+        return name;
     }
 
     function _indexForCtx(ctxVal) {
@@ -228,7 +372,11 @@ Column {
             parts.push("PP " + Math.round(tel.last_prompt_tps) + " t/s");
         }
         if (tel?.draft_acceptance !== null && tel?.draft_acceptance !== undefined) {
-            parts.push("Draft " + Math.round(tel.draft_acceptance) + "%");
+            let draftStr = "Draft " + Math.round(tel.draft_acceptance) + "%";
+            if (tel?.draft_mean_len !== null && tel?.draft_mean_len !== undefined && tel.draft_mean_len > 0) {
+                draftStr += " (" + Number(tel.draft_mean_len).toFixed(1) + " tok/step)";
+            }
+            parts.push(draftStr);
         }
         return parts.length > 0 ? parts.join(" · ") : "Waiting for requests";
     }
@@ -250,6 +398,10 @@ Column {
             return "Vision";
         case "mtp":
             return "MTP";
+        case "dflash2":
+            return "DFlash-2";
+        case "dflash":
+            return "DFlash";
         case "dspark":
             return "DSpark";
         case "draft":
@@ -274,6 +426,10 @@ Column {
             logsExpanded = true;
         _syncCtxFromBackend();
         _syncEngramOptions();
+        _syncLoraOptions();
+        _syncProfileOptions();
+        _syncDefaultProfileOptions();
+        _syncTuningFromBackend();
     }
 
     onStateChanged: {
@@ -281,9 +437,16 @@ Column {
             logsExpanded = true;
     }
 
-    onSelModelIdChanged: _syncCtxFromBackend()
+    onSelModelIdChanged: {
+        _syncCtxFromBackend();
+        _syncTuningFromBackend();
+    }
     onBackendCtxChanged: _syncCtxFromBackend()
     onEngramSigChanged: _syncEngramOptions()
+    onLoraSigChanged: _syncLoraOptions()
+    onProfileSigChanged: _syncProfileOptions()
+    onDefaultProfileSigChanged: _syncDefaultProfileOptions()
+    onTuningSigChanged: _syncTuningFromBackend()
 
     Timer {
         id: pendingCtxTimeout
@@ -472,6 +635,341 @@ Column {
             }
         }
 
+        // Sampling profile selector (per-model, falls back to global default)
+        CcListRow {
+            visible: panel.selModel !== null && panel.profileOptions.length > 0
+            iconName: "style"
+            title: "Sampling profile"
+            subtitle: panel.activeProfileObj?.summary ?? "Sampling and reasoning behavior"
+
+            DDropdown {
+                anchors.verticalCenter: parent.verticalCenter
+                compactMode: true
+                dropdownWidth: CcMetrics.rowDropdownWidth
+                alignPopupRight: true
+                options: panel.profileOptions
+                optionValues: panel.profileOptionValues
+                currentValue: panel.activeProfileId
+                onValueChanged: value => {
+                    if (!value || !panel.selModel)
+                        return;
+                    const strVal = String(value);
+                    if (strVal !== panel.activeProfileId) {
+                        panel.daemon?.setProfile(panel.selModel.id, strVal);
+                    }
+                }
+            }
+        }
+
+        // Collapsible advanced tuning header (hyperparameters + speculative knobs)
+        CcListRow {
+            visible: panel.selModel !== null
+            iconName: "tune"
+            title: "Advanced tuning"
+            subtitle: panel.selModel?.settings?.params_summary ?? "Customize sampling and speculative params"
+            trailingBadge: panel.tuningModified ? "Modified" : ""
+            trailingBadgeColor: Theme.warning
+            showChevron: true
+            clickable: true
+            onClicked: panel.tuningExpanded = !panel.tuningExpanded
+
+            DActionButton {
+                visible: panel.tuningModified
+                anchors.verticalCenter: parent.verticalCenter
+                buttonSize: Theme.buttonHeightXS
+                iconSize: Theme.iconSizeSmall
+                iconName: "refresh"
+                iconColor: Theme.surfaceText
+                Accessible.name: "Reset tuning to profile defaults"
+                onClicked: {
+                    if (panel.selModel)
+                        panel.daemon?.resetTuning(panel.selModel.id);
+                }
+            }
+        }
+
+        // Expanded hyperparameter & speculative sliders (non-clickable row so drags never collapse drawer)
+        CcListRow {
+            visible: panel.tuningExpanded && panel.selModel !== null
+
+            body: Column {
+                width: parent.width
+                spacing: Theme.spacingS
+
+                // Temperature (0.00 .. 1.50, step 0.05)
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        StyledText {
+                            width: parent.width - tempValText.width
+                            text: "Temperature"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: tempValText
+                            text: (panel.localTempStep * 0.05).toFixed(2)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: tempSlider
+                        width: parent.width
+                        minimum: 0
+                        maximum: 30
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: false
+                        onSliderValueChanged: v => { panel.localTempStep = v; }
+                        onSliderDragFinished: v => {
+                            panel.localTempStep = v;
+                            const val = Math.round(v * 5) / 100;
+                            if (panel.selModel && Math.abs(val - Number(panel.effParams?.temp ?? 1.0)) > 1e-4)
+                                panel.daemon?.setParam(panel.selModel.id, "--temp", val.toFixed(2));
+                        }
+                        Binding { target: tempSlider; property: "value"; value: panel.localTempStep; when: !tempSlider.isDragging }
+                    }
+                }
+
+                // Top-P (0.10 .. 1.00, step 0.05)
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        StyledText {
+                            width: parent.width - topPValText.width
+                            text: "Top-P"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: topPValText
+                            text: (panel.localTopPStep * 0.05).toFixed(2)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: topPSlider
+                        width: parent.width
+                        minimum: 2
+                        maximum: 20
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: false
+                        onSliderValueChanged: v => { panel.localTopPStep = v; }
+                        onSliderDragFinished: v => {
+                            panel.localTopPStep = v;
+                            const val = Math.round(v * 5) / 100;
+                            if (panel.selModel && Math.abs(val - Number(panel.effParams?.top_p ?? 0.95)) > 1e-4)
+                                panel.daemon?.setParam(panel.selModel.id, "--top-p", val.toFixed(2));
+                        }
+                        Binding { target: topPSlider; property: "value"; value: panel.localTopPStep; when: !topPSlider.isDragging }
+                    }
+                }
+
+                // Top-K (0 .. 100, step 1)
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        StyledText {
+                            width: parent.width - topKValText.width
+                            text: "Top-K"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: topKValText
+                            text: String(panel.localTopK)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: topKSlider
+                        width: parent.width
+                        minimum: 0
+                        maximum: 100
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: false
+                        onSliderValueChanged: v => { panel.localTopK = v; }
+                        onSliderDragFinished: v => {
+                            panel.localTopK = v;
+                            if (panel.selModel && v !== Math.round(Number(panel.effParams?.top_k ?? 40)))
+                                panel.daemon?.setParam(panel.selModel.id, "--top-k", v);
+                        }
+                        Binding { target: topKSlider; property: "value"; value: panel.localTopK; when: !topKSlider.isDragging }
+                    }
+                }
+
+                // Min-P (0.00 .. 0.25, step 0.01)
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        StyledText {
+                            width: parent.width - minPValText.width
+                            text: "Min-P"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: minPValText
+                            text: (panel.localMinPStep * 0.01).toFixed(2)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: minPSlider
+                        width: parent.width
+                        minimum: 0
+                        maximum: 25
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: false
+                        onSliderValueChanged: v => { panel.localMinPStep = v; }
+                        onSliderDragFinished: v => {
+                            panel.localMinPStep = v;
+                            const val = Math.round(v) / 100;
+                            if (panel.selModel && Math.abs(val - Number(panel.effParams?.min_p ?? 0.0)) > 1e-4)
+                                panel.daemon?.setParam(panel.selModel.id, "--min-p", val.toFixed(2));
+                        }
+                        Binding { target: minPSlider; property: "value"; value: panel.localMinPStep; when: !minPSlider.isDragging }
+                    }
+                }
+
+                // Presence penalty (0.0 .. 2.0, step 0.1)
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        StyledText {
+                            width: parent.width - presValText.width
+                            text: "Presence penalty"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: presValText
+                            text: (panel.localPresStep * 0.1).toFixed(1)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: presSlider
+                        width: parent.width
+                        minimum: 0
+                        maximum: 20
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: false
+                        onSliderValueChanged: v => { panel.localPresStep = v; }
+                        onSliderDragFinished: v => {
+                            panel.localPresStep = v;
+                            const val = Math.round(v * 10) / 100;
+                            if (panel.selModel && Math.abs(val - Number(panel.effParams?.presence_penalty ?? 0.0)) > 1e-4)
+                                panel.daemon?.setParam(panel.selModel.id, "--presence-penalty", val.toFixed(1));
+                        }
+                        Binding { target: presSlider; property: "value"; value: panel.localPresStep; when: !presSlider.isDragging }
+                    }
+                }
+
+                // Speculative draft tokens (n-max)
+                Column {
+                    width: parent.width
+                    visible: panel.specActive
+                    spacing: 2
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: Theme.outlineVariant
+                        opacity: 0.4
+                    }
+
+                    Row {
+                        width: parent.width
+                        topPadding: Theme.spacingXXS
+                        StyledText {
+                            width: parent.width - nMaxValText.width
+                            text: "Draft tokens (n-max)"
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.surfaceText
+                        }
+                        StyledText {
+                            id: nMaxValText
+                            text: String(panel.localSpecNMax)
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.family: Theme.monoFontFamily
+                            color: Theme.primary
+                        }
+                    }
+                    DSlider {
+                        id: specNMaxSlider
+                        width: parent.width
+                        minimum: 1
+                        maximum: panel.specNMaxLimit
+                        step: 1
+                        size: "s"
+                        showValue: false
+                        showStops: true
+                        onSliderValueChanged: v => { panel.localSpecNMax = v; }
+                        onSliderDragFinished: v => {
+                            panel.localSpecNMax = v;
+                            if (panel.selModel && v !== Math.round(Number(panel.selModel?.settings?.spec_n_max ?? panel.selModel?.spec_n_max ?? 2)))
+                                panel.daemon?.setSpecNMax(panel.selModel.id, v);
+                        }
+                        Binding { target: specNMaxSlider; property: "value"; value: panel.localSpecNMax; when: !specNMaxSlider.isDragging }
+                    }
+                }
+            }
+        }
+
+        // Expanded speculative draft sampling row
+        CcListRow {
+            visible: panel.tuningExpanded && panel.specActive
+            title: "Draft sampling"
+            subtitle: "Greedy (argmax) or probabilistic verification"
+
+            DDropdown {
+                anchors.verticalCenter: parent.verticalCenter
+                compactMode: true
+                dropdownWidth: CcMetrics.rowDropdownWidth
+                alignPopupRight: true
+                options: ["Greedy", "Probabilistic"]
+                optionValues: ["greedy", "probabilistic"]
+                currentValue: panel.activeSpecSampling
+                onValueChanged: value => {
+                    if (!value || !panel.selModel)
+                        return;
+                    const strVal = String(value);
+                    if (strVal !== panel.activeSpecSampling)
+                        panel.daemon?.setSpecSampling(panel.selModel.id, strVal);
+                }
+            }
+        }
+
         // Optional Engram / PLE table selector (shown when extra/external engram tables are discovered)
         CcListRow {
             visible: panel.modelEngrams.length > 1 || (panel.modelEngrams.length === 1 && !!panel.modelEngrams[0].external)
@@ -511,16 +1009,58 @@ Column {
             }
         }
 
-        // Optional LoRA adapter toggle (only shown if a companion adapter .gguf exists in the model's folder)
+        // Optional speculative decoding toggle (DFlash-2 / DFlash / DSpark / Draft / MTP)
         CcToggleRow {
-            visible: (panel.selModel?.loras?.length ?? 0) > 0
+            visible: panel.selModel?.has_spec ?? false
+            iconName: "bolt"
+            text: ((panel.selModel?.spec_label ?? "") ? (panel.selModel.spec_label + " speculative") : "Speculative decoding")
+            description: panel.selModel?.spec_detail ?? ""
+            checked: panel.selModel?.settings?.use_spec ?? false
+            onToggled: checked => {
+                if (panel.selModel)
+                    panel.daemon?.setUseSpec(panel.selModel.id, checked);
+            }
+        }
+
+        // Optional LoRA adapter toggle (single adapter in folder)
+        CcToggleRow {
+            visible: panel.modelLoras.length === 1
             iconName: "tune"
             text: "LoRA adapter"
-            description: (panel.selModel?.loras?.length ?? 0) > 0 ? panel.selModel.loras[0].name : ""
-            checked: panel.selModel?.settings?.use_lora ?? false
+            description: panel.formatLoraDesc(panel.modelLoras[0])
+            checked: panel.activeUseLora
             onToggled: checked => {
                 if (panel.selModel)
                     panel.daemon?.setUseLora(panel.selModel.id, checked);
+            }
+        }
+
+        // Optional LoRA adapter selector (multiple adapters in folder)
+        CcListRow {
+            visible: panel.modelLoras.length > 1
+            iconName: "tune"
+            title: "LoRA adapter"
+            subtitle: panel.activeUseLora && panel.activeLoraObj
+                ? panel.formatLoraDesc(panel.activeLoraObj)
+                : ("Off · " + panel.modelLoras.length + " adapters available")
+
+            DDropdown {
+                anchors.verticalCenter: parent.verticalCenter
+                compactMode: true
+                dropdownWidth: CcMetrics.rowDropdownWidth
+                alignPopupRight: true
+                options: panel.loraOptions
+                optionValues: panel.loraOptionValues
+                currentValue: panel.activeUseLora && panel.activeLoraPath ? panel.activeLoraPath : "off"
+                onValueChanged: value => {
+                    if (!value || !panel.selModel)
+                        return;
+                    const strVal = String(value);
+                    const curVal = panel.activeUseLora && panel.activeLoraPath ? panel.activeLoraPath : "off";
+                    if (strVal !== curVal) {
+                        panel.daemon?.setLora(panel.selModel.id, strVal === "off" ? "" : strVal);
+                    }
+                }
             }
         }
 
@@ -666,6 +1206,31 @@ Column {
     }
 
     CcGroup {
+        CcListRow {
+            visible: panel.defaultProfileOptions.length > 0
+            iconName: "tune"
+            title: "Default profile"
+            subtitle: "Starting profile for models without a custom choice"
+
+            DDropdown {
+                anchors.verticalCenter: parent.verticalCenter
+                compactMode: true
+                dropdownWidth: CcMetrics.rowDropdownWidth
+                alignPopupRight: true
+                options: panel.defaultProfileOptions
+                optionValues: panel.defaultProfileOptionValues
+                currentValue: panel.activeDefaultProfileId
+                onValueChanged: value => {
+                    if (!value)
+                        return;
+                    const strVal = String(value);
+                    if (strVal !== panel.activeDefaultProfileId) {
+                        panel.daemon?.setDefaultProfile(strVal);
+                    }
+                }
+            }
+        }
+
         CcListRow {
             iconName: (panel.daemon?.toastMode ?? "all") === "off" ? "notifications_off" : "notifications"
             title: "Toast notifications"

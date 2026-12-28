@@ -28,7 +28,13 @@ PluginComponent {
     property string selectedCtxShort: ""
     property string selectedKvQuant: "q8_0"
     property bool selectedUseLora: false
+    property string selectedLoraPath: ""
+    property bool selectedUseSpec: false
     property string selectedEngramPath: ""
+    property string selectedProfile: "strict"
+
+    property string defaultProfile: "strict"
+    property var globalProfiles: []
 
     property string runningModelId: ""
     property string runningName: "Local LLM"
@@ -38,6 +44,9 @@ PluginComponent {
     property int runningCtx: 0
     property string runningCtxShort: ""
     property string runningKvQuant: ""
+    property bool runningUseLora: false
+    property string runningLoraPath: ""
+    property string runningProfile: ""
 
     property var telemetry: ({})
     property var recentLogs: []
@@ -266,10 +275,58 @@ PluginComponent {
         _runAction(["select", modelId, "--lora", enabled ? "on" : "off"], "", "");
     }
 
+    function setLora(modelId, loraPath) {
+        if (!modelId)
+            return;
+        _runAction(["select", modelId, "--lora", loraPath || "off"], "", "");
+    }
+
+    function setUseSpec(modelId, enabled) {
+        if (!modelId)
+            return;
+        _runAction(["select", modelId, "--spec", enabled ? "on" : "off"], "", "");
+    }
+
+    function setParam(modelId, flag, value) {
+        if (!modelId || !flag)
+            return;
+        _runAction(["select", modelId, flag, String(value)], "", "");
+    }
+
+    function setSpecNMax(modelId, nMax) {
+        if (!modelId || !nMax)
+            return;
+        _runAction(["select", modelId, "--spec-n-max", String(nMax)], "", "");
+    }
+
+    function setSpecSampling(modelId, mode) {
+        if (!modelId || !mode)
+            return;
+        _runAction(["select", modelId, "--spec-sampling", String(mode)], "", "");
+    }
+
+    function resetTuning(modelId) {
+        if (!modelId)
+            return;
+        _runAction(["select", modelId, "--reset-tuning"], "", "");
+    }
+
     function setEngram(modelId, engramPath) {
         if (!modelId)
             return;
         _runAction(["select", modelId, "--engram", engramPath || "bundled"], "", "");
+    }
+
+    function setProfile(modelId, profileId) {
+        if (!modelId || !profileId)
+            return;
+        _runAction(["select", modelId, "--profile", profileId], "", "");
+    }
+
+    function setDefaultProfile(profileId) {
+        if (!profileId)
+            return;
+        _runAction(["default-profile", profileId], "", "");
     }
 
     function refreshNow() {
@@ -341,13 +398,19 @@ PluginComponent {
         port = data.port || 8080;
         uptimeSec = data.uptime_sec || 0;
 
+        defaultProfile = data.default_profile || "strict";
+        globalProfiles = data.global_profiles || [];
+
         const sel = data.selected || {};
         selectedModelId = sel.model_id || "";
         selectedCtx = sel.ctx || 0;
         selectedCtxShort = sel.ctx_short || "";
         selectedKvQuant = sel.kv_quant || "q8_0";
         selectedUseLora = !!sel.use_lora;
+        selectedLoraPath = sel.lora_path || "";
+        selectedUseSpec = !!sel.use_spec;
         selectedEngramPath = sel.engram_path || "";
+        selectedProfile = sel.profile || defaultProfile;
 
         const run = data.running || {};
         runningModelId = run.model_id || "";
@@ -358,6 +421,9 @@ PluginComponent {
         runningCtx = run.ctx || 0;
         runningCtxShort = run.ctx_short || "";
         runningKvQuant = run.kv_quant || "";
+        runningUseLora = !!run.use_lora;
+        runningLoraPath = run.lora_path || "";
+        runningProfile = run.profile || "";
 
         telemetry = data.telemetry || ({});
         recentLogs = data.recent_logs || [];
@@ -523,6 +589,7 @@ PluginComponent {
                 model: root.runningName,
                 quant: root.runningQuant,
                 ctx: root.runningCtxShort || root.selectedCtxShort,
+                profile: root.runningProfile || root.selectedProfile,
                 endpoint: root.endpoint
             });
         }
