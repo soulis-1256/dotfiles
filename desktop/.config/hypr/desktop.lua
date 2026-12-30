@@ -44,7 +44,8 @@ local PIP_LAYOUT_SINGLE = {
 local pip_ws10_rule = hl.window_rule({
 	name = "desktop-pip-ws10",
 	match = { title = ".*[Pp]icture[- ][iI]n[- ][pP]icture.*" },
-	workspace = "10",
+	workspace = "10 silent",
+	no_initial_focus = true,
 })
 
 local function has_secondary_pip_monitor(excluded_name)
