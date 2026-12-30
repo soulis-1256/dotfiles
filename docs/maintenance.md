@@ -49,6 +49,43 @@ Dux saves display settings in `~/.config/hypr/dms/outputs.lua`, outside Git. Che
 - Loupe uses `libheif` to open HEIC, HEIF and AVIF images. Dux Files also offers image previews.
 - The `vlc` package installs the player. `vlc-plugin-ffmpeg` adds codec support and `vlc-plugin-freetype` renders subtitles and on-screen text. For the full set of plugins, install `vlc-plugins-all` alongside `vlc`.
 
+## Epic Games Launcher and umu
+
+The native Linux Epic Games Launcher (`0.139.0`) launches its pinned GE-Proton build directly against host libraries instead of inside Valve's Steam Linux Runtime (`pressure-vessel`) container ([GloriousEggroll/proton-ge-custom#1100](https://github.com/GloriousEggroll/proton-ge-custom/issues/1100)). Running GE-Proton bare against rolling host libraries such as Arch/CachyOS `glibc` is unsupported and can trigger native `ntdll.so` `segv_handler` / `save_context` crashes with Easy Anti-Cheat.
+
+Using [egl-umu](https://github.com/Open-Wine-Components/egl-umu) wraps Epic Games Launcher's Proton invocation through [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) so games run inside the Steam Linux Runtime container while keeping existing installs and prefixes (`~/.local/share/com.epicgames.eglv2/compat/compatdata/`).
+
+Close Epic Games Launcher before installing. Pin a GE-Proton release (rather than the default `UMU-Proton`) so `PROTON_WAYLAND_MONITOR=DP-1` in [epic-games-launcher.desktop](../desktop/.local/share/applications/epic-games-launcher.desktop) continues to work — verified on this desktop with `GE-Proton11-20` and `umu-launcher` 1.4.4.
+
+```bash
+mkdir -p ~/.config
+printf 'EGL_PROTON_PIN=GE-Proton11-20\n' > ~/.config/egl-umu.conf
+
+curl -fsSL https://raw.githubusercontent.com/Open-Wine-Components/egl-umu/main/egl-umu -o /tmp/egl-umu
+chmod +x /tmp/egl-umu
+/tmp/egl-umu --umu-install
+rm -f /tmp/egl-umu
+```
+
+`--umu-install` overwrites `~/.local/share/applications/epic-games-launcher.desktop` through the Stow symlink and drops the Wayland environment variables. Restore the managed desktop entry and verify the installation.
+
+```bash
+git -C ~/dotfiles checkout -- desktop/.local/share/applications/epic-games-launcher.desktop
+update-desktop-database ~/.local/share/applications
+egl-umu --umu-status
+```
+
+Launch Epic Games Launcher from the app menu and start a game once. On first launch, `umu` downloads the Steam Linux Runtime container and runs one-time `ProtonFixes`. Confirm it ran through `umu` in `~/.cache/com.epicgames.eglv2/umu-shim.log`.
+
+**Subject to review:** A future Epic Games Launcher release may run Proton inside a proper runtime container natively (or adopt `umu` directly), making this workaround unnecessary. Periodically recheck upstream launcher updates; once fixed, revert with:
+
+```bash
+egl-umu --umu-uninstall
+rm -f ~/.config/egl-umu.conf
+```
+
+Then change `egl-umu` back to `EpicGamesLauncher` in [epic-games-launcher.desktop](../desktop/.local/share/applications/epic-games-launcher.desktop).
+
 ## Fortnite FPS limit
 
 For the 180 Hz display, set both gameplay and lobby limits to 178 FPS. Launch Fortnite once through Epic Games Launcher, then close the game and run the following command.

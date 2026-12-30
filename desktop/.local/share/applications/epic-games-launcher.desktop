@@ -1,7 +1,11 @@
 [Desktop Entry]
 Categories=Game;
 Comment=Epic Games Launcher
-Exec=env PROTON_ENABLE_WAYLAND=1 PROTON_WAYLAND_MONITOR=DP-1 EpicGamesLauncher %u
+# Workaround: Epic Games Launcher runs its pinned GE-Proton bare against host
+# libraries outside Steam Linux Runtime (GloriousEggroll/proton-ge-custom#1100).
+# Launch through egl-umu; revisit and switch back to EpicGamesLauncher once a
+# future launcher release runs Proton inside a proper runtime container.
+Exec=env PROTON_ENABLE_WAYLAND=1 PROTON_WAYLAND_MONITOR=DP-1 egl-umu %u
 Icon=EpicGamesLauncher
 Name=Epic Games Launcher
 Terminal=false

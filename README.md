@@ -133,6 +133,8 @@ paru -Syu --needed steam epic-games-launcher-bin
 
 When prompted, choose the 32-bit Vulkan driver for your GPU.
 
+Epic Games Launcher currently launches its pinned GE-Proton bare against host libraries outside the Steam Linux Runtime container ([GloriousEggroll/proton-ge-custom#1100](https://github.com/GloriousEggroll/proton-ge-custom/issues/1100)). On rolling distributions this is unsupported and can cause native `ntdll.so` crashes (including with Easy Anti-Cheat in Fortnite). Routing the launcher through [egl-umu](https://github.com/Open-Wine-Components/egl-umu) is recommended — see [Epic Games Launcher and umu](docs/maintenance.md#epic-games-launcher-and-umu). *Subject to review: a future Epic Games Launcher update may handle runtime containerization natively.*
+
 ## Reference
 
 - [Maintenance and themes](docs/maintenance.md)
