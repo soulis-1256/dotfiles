@@ -49,6 +49,7 @@ _G.hyprbars_blacklist = {
 		"discord",
 		"zen",
 		"zen-alpha",
+		"typroom",
 		"chromium",
 		"google-chrome",
 		"brave-browser",
