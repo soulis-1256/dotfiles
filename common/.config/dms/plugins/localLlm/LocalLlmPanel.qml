@@ -468,7 +468,7 @@ Column {
     CcGroup {
         visible: panel.models.length > 0
 
-        CcToggleRow {
+        CcListRow {
             iconName: panel.stateIcon
             iconColor: {
                 if (panel.state === "failed")
@@ -477,28 +477,50 @@ Column {
                     return Theme.primary;
                 return Theme.surfaceText;
             }
-            text: panel.statusHeading
-            description: panel.statusDescription
-            descriptionColor: panel.state === "failed" ? Theme.error : Theme.surfaceVariantText
-            checked: panel.isRunningOrLoading
-            toggling: panel.state === "stopping"
-            enabled: panel.state !== "stopping" && (panel.isRunningOrLoading || (panel.selModel?.available ?? false))
-            onToggled: checked => {
-                if (checked)
-                    panel.daemon?.start();
-                else
-                    panel.daemon?.stop();
+            title: panel.statusHeading
+            subtitle: panel.statusDescription
+            subtitleColor: panel.state === "failed" ? Theme.error : Theme.surfaceVariantText
+            clickable: false
+
+            // Reserve the space while live so a long model name doesn't rewrap on edits.
+            Item {
+                visible: panel.isLive
+                anchors.verticalCenter: parent.verticalCenter
+                width: applyButton.width
+                height: applyButton.height
+
+                DActionButton {
+                    id: applyButton
+                    readonly property bool modelChanged: panel.selModelId !== panel.daemon?.runningModelId
+                    visible: panel.daemon?.configDirty ?? false
+                    buttonSize: Theme.buttonHeightXS
+                    iconSize: Theme.iconSizeSmall
+                    iconName: modelChanged ? "swap_horiz" : "refresh"
+                    iconColor: Theme.primary
+                    tooltipText: modelChanged ? "Switch to " + (panel.selModel?.name ?? "selected model") : "Restart to apply changes"
+                    onClicked: {
+                        if (modelChanged)
+                            panel.daemon?.switchModel(panel.selModelId);
+                        else
+                            panel.daemon?.restart();
+                    }
+                }
             }
 
-            accessory: DActionButton {
-                visible: panel.isLive
-                buttonSize: Theme.buttonHeightXS
-                iconSize: Theme.iconSizeSmall
-                iconName: "refresh"
-                iconColor: Theme.surfaceText
-                Accessible.name: "Restart server"
+            DToggle {
                 anchors.verticalCenter: parent.verticalCenter
-                onClicked: panel.daemon?.restart()
+                hideText: true
+                Accessible.name: "Local LLM server"
+                Accessible.description: panel.statusHeading
+                checked: panel.isRunningOrLoading
+                toggling: panel.state === "stopping"
+                enabled: !toggling && (panel.isRunningOrLoading || (panel.selModel?.available ?? false))
+                onToggled: checked => {
+                    if (checked)
+                        panel.daemon?.start();
+                    else
+                        panel.daemon?.stop();
+                }
             }
 
             body: Column {
@@ -538,32 +560,6 @@ Column {
                             return Math.max(0.04, Math.min(1.0, panel.tel.prefill_progress));
                         return 1.0;
                     }
-                }
-            }
-        }
-
-        // Pending apply prompt when model, context, KV quant, or LoRA changed while running
-        CcListRow {
-            id: pendingRow
-            readonly property bool modelChanged: panel.isRunningOrLoading && (panel.daemon?.selectedModelId ?? "") !== (panel.daemon?.runningModelId ?? "")
-            visible: panel.daemon?.configDirty ?? false
-            iconName: modelChanged ? "swap_horiz" : "refresh"
-            iconColor: Theme.primary
-            title: modelChanged ? ("Switch to " + (panel.selModel?.name ?? "selected model")) : "Restart to apply changes"
-            subtitle: modelChanged
-                ? [panel.selModel?.quant ?? "", panel.daemon?.selectedCtxShort ?? ""].filter(s => s && s.length > 0).join(" · ")
-                : "Context or runtime setting was updated"
-
-            DButton {
-                anchors.verticalCenter: parent.verticalCenter
-                buttonHeight: Theme.buttonHeightXS
-                text: pendingRow.modelChanged ? "Switch" : "Restart"
-                variant: "filled"
-                onClicked: {
-                    if (pendingRow.modelChanged && panel.selModel)
-                        panel.daemon?.switchModel(panel.selModel.id);
-                    else
-                        panel.daemon?.restart();
                 }
             }
         }

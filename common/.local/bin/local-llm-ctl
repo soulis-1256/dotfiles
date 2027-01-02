@@ -2452,10 +2452,17 @@ def compute_status() -> dict[str, Any]:
             None,
         )
 
+    # The service can be active before it replaces the previous run's settings.
     config_dirty = False
-    if managed and state_str in ("ready", "loading", "prefilling", "generating"):
-        if running_model_id != selected_id or settings_compare_key(running_settings, active_model_obj) != settings_compare_key(selected_settings, selected_model):
-            config_dirty = True
+    run_inv_id = running_meta.get("invocation_id")
+    if (
+        managed and state_str in ("ready", "prefilling", "generating")
+        and running_model_id and running_settings
+        and (not inv_id or not run_inv_id or run_inv_id == inv_id)
+    ):
+        config_dirty = running_model_id != selected_id or (
+            settings_compare_key(running_settings, active_model_obj) != settings_compare_key(selected_settings, selected_model)
+        )
 
     active_ctx = (
         int(running_settings.get("ctx") or 0)
